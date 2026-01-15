@@ -40,7 +40,7 @@ if os.path.exists(output_aff_path):
 # 执行谱面处理
 if generate_chart:
     # 定义arc语句的正则表达式模式
-    arc_pattern = re.compile(r"arc\((\d+),(\d+),.*?,.*?,.*?,.*?,.*?,(\d),.*?,(true|false)\);")
+    arc_pattern = re.compile(r"arc\((\d+),(\d+),.*?,.*?,.*?,.*?,.*?,(\d),.*?,(true|false)(?:,.*?)?\);")
 
     with open(input_aff_path, 'r') as aff_file:
         lines = aff_file.readlines()
@@ -87,7 +87,7 @@ if generate_chart:
             ) or (
              # 同色碎蛇后续段落改为黑线（阈值100ms）
                 any(
-                    4 <= (start_time - other_start_time) <= 100 and other_color == color
+                    4 <= (start_time - other_start_time) <= 100 and other_color == color and not abs(other_end_time - other_start_time) <= 3
                     for other_start_time, other_end_time, other_color, other_trace, _ in arc_lines if not other_trace and other_start_time != other_end_time
                 )
             )
@@ -121,3 +121,4 @@ if generate_chart:
         count += line.count('false')
     print(f"Total arc lines with trace false: {count}")
     print(f"Total lines modified to true: {modified_count}")
+    os.startfile(timing_file_path)

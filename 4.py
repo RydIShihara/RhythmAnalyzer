@@ -4,7 +4,13 @@ import math
 import keyboard
 from pydub import AudioSegment
 from tqdm import tqdm
-import webbrowser
+from fractions import Fraction
+from PIL import Image, ImageFont, ImageDraw
+import subprocess
+import time
+import cairosvg
+import io
+import numpy as np
 
 # 读取配置文件
 config_file = os.path.join(os.path.dirname(__file__), 'config.txt')
@@ -13,88 +19,101 @@ with open(config_file, 'r', encoding='utf-8') as file:
 slow = 0
 for line in config_lines:
     if line.startswith('folder='):
-        folder = line.strip().split('=')[1].strip()
-    if line.startswith('speed='):
-        speed = float(line.strip().split('=')[1].strip())
+        folder = line.strip().split('=')[1]
     if line.startswith('chart='):
-        chart = int(line.strip().split('=')[1].strip())
+        chart = int(line.strip().split('=')[1])
     if line.startswith('offset='):
-        offset = int(line.strip().split('=')[1].strip())
+        offset = int(line.strip().split('=')[1])
     if line.startswith('volume='):
-        volume = float(line.strip().split('=')[1].strip())
-    if line.startswith('slow='):
-        slow = int(line.strip().split('=')[1].strip())
+        volume = float(line.strip().split('=')[1])
     if line.startswith('longchart='):
-        longchart = int(line.strip().split('=')[1].strip())
+        longchart = int(line.strip().split('=')[1])
     if line.startswith('width='):
-        width = int(line.strip().split('=')[1].strip()) / 1280
+        width = int(line.strip().split('=')[1]) / 1280
 if chart == 2:
     aff_file_path = os.path.join(os.path.dirname(__file__), 'charts', folder, '0.aff')
 if chart == 3 or chart == 4:
     aff_file_path = os.path.join(os.path.dirname(__file__), 'charts', folder, '1.aff')
-slowtime = 1
-rotate = 3
-easea = 0.25
-easeb = 0.5
 if longchart == 0:
     longtime = 210000
 else:
     longtime = 360000
+fps = 60
 
-# 解析timing，删除相邻行中bpm相同的行
+# 解析timing
 timing_file_path = os.path.join(os.path.dirname(__file__), 'charts', folder, f'timing_{chart}.txt')
 with open(timing_file_path, 'r', encoding='utf-8') as file:
     timing_lines = file.readlines()
-processed_lines = []
-previous_bpm = None
+timing_info = []
+original_timing = []
 start = 0
 for line in timing_lines:
     if line.startswith('start='):
-        start = int(line.strip().split('=')[1]) * speed
-    parts = line.strip().split(',')
-    if len(parts) > 1:
-        current_bpm = parts[1]
-        if current_bpm != previous_bpm:
-            processed_lines.append(line)
-        previous_bpm = current_bpm
-if offset == -1:
-    offset = start
-timing_content = ''.join(processed_lines)
+        start = int(line.strip().split('=')[1])
+    if line.startswith('timing('):
+        parts = line.strip().strip('timing()').strip(');').split(',')
+        timestamp = int(parts[0])
+        bpm = float(parts[1])
+        beats_per_measure = Fraction(parts[2])
+        note_value_per_beat = Fraction(parts[3]) if len(parts) > 3 else Fraction(4)
+        speed = Fraction(parts[4]) if len(parts) > 4 else 1
+        original_timing.append((timestamp, bpm, speed))
+        if 20<= bpm <= 500:
+            timing_info.append((timestamp, bpm, beats_per_measure, note_value_per_beat, speed))
+beat_offset = 14.861
+first_speed = timing_info[0][4]
+intro_duration = beat_offset * 60 / timing_info[0][1] / first_speed
 
-# 解析音符时间（tap, hold, arc, arctap）
-with open(aff_file_path, 'r', encoding='utf-8') as file:
-    lines = file.readlines()
-note_times = []
-arc_times = []
-offset = 0
-for line in lines:
-    # 匹配offset
-    offset_match = re.search(r"AudioOffset:([-]?\d+)", line)
-    if offset_match:
-        offset = int(offset_match.group(1))
-    # 匹配tap音符
-    tap_match = re.search(r"\((\d+),\d+\);", line)
-    if tap_match:
-        start_time = int(tap_match.group(1)) + offset
-        note_times.append(start_time)
-    # 匹配hold音符
-    hold_match = re.search(r"hold\((\d+),\d+,\d+\);", line)
-    if hold_match:
-        start_time = int(hold_match.group(1)) + offset
-        note_times.append(start_time)
-    # 匹配arc音符
-    arc_match = re.search(r"arc\((\d+),(\d+),.*?,.*?,.*?,.*?,.*?,(\d),\w+,false\);", line)
-    if arc_match:
-        start_time = int(arc_match.group(1)) + offset
-        if arc_match.group(1) != arc_match.group(2):
-            arc_times.append(start_time)
-    # 匹配arctap音符
-    arctap_matches = re.findall(r"arctap\((\d+)\)", line)
-    for start_time_str in arctap_matches:
-        start_time = int(start_time_str) + offset
-        arc_times.append(start_time)
-note_times = sorted(note_times)
-arc_times = sorted(arc_times)
+# 计算每个timing在全曲中的拍数
+timing_beats = []
+bpm_change = []
+current_beat = 16
+last_timestamp = -offset
+last_bpm = timing_info[0][1]
+
+for i, (timestamp, bpm, beats_per_measure, note_value_per_beat, speed) in enumerate(timing_info):
+    last_speed = timing_info[i - 1][4] if i - 1 >= 0 else speed
+    delta_time = timestamp - last_timestamp
+    delta_beats = delta_time / 1000 * last_bpm / 60 * last_speed
+    current_beat += delta_beats
+    next_timestamp = timing_info[i + 1][0] if i + 1 < len(timing_info) else timestamp
+    next_delta_time = next_timestamp - timestamp
+    next_delta_beats = next_delta_time / 1000 * bpm / 60 * speed
+    timing_beats.append((current_beat, bpm, beats_per_measure, next_delta_beats, note_value_per_beat, speed))
+    if bpm != last_bpm:
+        bpm_change_direction = 1 if bpm > last_bpm else -1
+        bpm_change.append((timestamp, bpm_change_direction))
+    last_timestamp = timestamp
+    last_bpm = bpm
+
+# 过滤出合适的小节线timing
+filtered_timings = []
+last_beat = 16
+last_beats_per_measure = timing_info[0][2] * timing_info[0][4]
+for i, (current_beat, bpm, beats_per_measure, next_delta_beats, note_value_per_beat, speed) in enumerate(timing_beats):
+    remainder = (current_beat - last_beat) % last_beats_per_measure
+    if remainder < 0.02 or remainder > last_beats_per_measure - 0.02:
+        filtered_timings.append((current_beat, bpm, beats_per_measure, note_value_per_beat, speed))
+        last_beat = current_beat
+    last_beats_per_measure = beats_per_measure * timing_info[i][4]
+if len(timing_info) == 1:
+    filtered_timings = timing_info
+    
+# 生成小节线位置数组
+measure_positions = []
+current_beat = 16
+current_index = 0
+total_beats = 680 if longchart == 0 else 1600
+
+while current_beat <= total_beats:
+    measure_positions.append(current_beat)
+    if current_index < len(filtered_timings) - 1 and current_beat + 0.02 >= filtered_timings[current_index + 1][0]:
+        current_index += 1
+    if current_index >= len(filtered_timings):
+        current_beat += timing_info[-1][2] * timing_info[-1][4]
+    else:
+        current_beat += filtered_timings[current_index][2] * filtered_timings[current_index][4]
+measure_positions = sorted(set(measure_positions))
 
 # 读取音频文件
 tap_path = os.path.join(os.path.dirname(__file__), 'note_sounds', f'tap.wav')
@@ -107,12 +126,12 @@ if os.path.exists(base_path) == False:
 if os.path.exists(base_path) == False:
     base_path = os.path.join(os.path.dirname(__file__), 'charts', folder, f'base.wav')
     base_type = 'wav'
-output_path = os.path.join(os.path.dirname(__file__), 'charts', folder, f"note_{chart}.wav")
+audio_path = os.path.join(os.path.dirname(__file__), 'charts', folder, f"note_{chart}.wav")
 
 # 检查是否已经存在合成后的音频文件
 generate_audio = True
-if os.path.exists(output_path):
-    print(f"文件 {output_path} 已经存在。")
+if os.path.exists(audio_path):
+    print(f"文件 {audio_path} 已经存在。")
     print("按回车重新生成，按空格跳过。")
     while True:
         if keyboard.is_pressed('enter'):
@@ -126,6 +145,40 @@ if generate_audio:
     # 加载音频文件
     tap = AudioSegment.from_wav(tap_path) #-6
     arc = AudioSegment.from_wav(arc_path) #-6
+    # 解析音符时间（tap, hold, arc, arctap）
+    with open(aff_file_path, 'r', encoding='utf-8') as file:
+        lines = file.readlines()
+    note_times = []
+    arc_times = []
+    offset = 0
+    for line in lines:
+        # 匹配offset
+        offset_match = re.search(r"AudioOffset:([-]?\d+)", line)
+        if offset_match:
+            offset = int(offset_match.group(1))
+        # 匹配tap音符
+        tap_match = re.search(r"\((\d+),\d+\);", line)
+        if tap_match:
+            start_time = int(tap_match.group(1)) + offset
+            note_times.append(start_time)
+        # 匹配hold音符
+        hold_match = re.search(r"hold\((\d+),\d+,\d+\);", line)
+        if hold_match:
+            start_time = int(hold_match.group(1)) + offset
+            note_times.append(start_time)
+        # 匹配arc音符
+        arc_match = re.search(r"arc\((\d+),(\d+),.*?,.*?,.*?,.*?,.*?,(\d),\w+,false(?:,.*?)?\);", line)
+        if arc_match:
+            start_time = int(arc_match.group(1)) + offset
+            if arc_match.group(1) != arc_match.group(2) or arc_match.group(3) == '3':
+                arc_times.append(start_time)
+        # 匹配arctap音符
+        arctap_matches = re.findall(r"arctap\((\d+)\)", line)
+        for start_time_str in arctap_matches:
+            start_time = int(start_time_str) + offset
+            arc_times.append(start_time)
+    note_times = sorted(note_times)
+    arc_times = sorted(arc_times)
 
     # 在对应的时间戳位置插入tap.wav和arc.wav
     if base_type == 'ogg':
@@ -136,348 +189,385 @@ if generate_audio:
         full_audio = AudioSegment.from_mp3(base_path) + 20 * math.log10(volume)
     total_items = len(note_times) + len(arc_times)
     with tqdm(total=total_items, desc="Processing") as pbar:
-        for time in note_times:
-            full_audio = full_audio.overlay(tap, position=time)
+        for atime in note_times:
+            full_audio = full_audio.overlay(tap, position=atime)
             pbar.update(1)
-        for time in arc_times:
-            full_audio = full_audio.overlay(arc, position=time)
+        for atime in arc_times:
+            full_audio = full_audio.overlay(arc, position=atime)
             pbar.update(1)
 
     # 保存合成后的音频
-    full_audio.export(output_path, format="mp3")
-    print(f"音频文件已保存到 {output_path}")
+    full_audio.export(audio_path, format="mp3")
+    print(f"音频文件已保存到 {audio_path}")
 
+time.sleep(0.1)
 
+# 渲染视频帧部分
+frame_dir = os.path.join(os.path.dirname(__file__), 'charts', folder, f'frame_{chart}')
+os.makedirs(frame_dir, exist_ok=True)
 
+# 生成纵向拼接PNG
+generate_png = True
+svg_type = 'default'
+svg_width = 76800 if longchart == 1 else 32640
+svg_height = 48
+num_segments = math.ceil(svg_width / 2500)
+segment_width = min(2820, svg_width) * 6
+segment_height = 288
+total_height = segment_height * num_segments  # 纵向拼接总高度
 
+default_png_path = os.path.join(frame_dir, f'default_{chart}.png')
+rhythm_png_path = os.path.join(frame_dir, f'rhythm_{chart}.png')
+border_frames = []
+for i in range(30):
+    border_path = os.path.join(os.path.dirname(__file__),'frame', f'frame_{i:02d}.png')
+    if os.path.exists(border_path):
+        border_img = Image.open(border_path).convert('RGBA')
+        border_frames.append(border_img)
+actual_bpm_path = os.path.join(os.path.dirname(__file__),'frame', f'actual_bpm.png')
 
+if os.path.exists(default_png_path) and os.path.exists(rhythm_png_path):
+    print(f"PNG文件 {default_png_path} 和 {rhythm_png_path} 已经存在。")
+    print("按回车重新生成，按空格跳过。")
+    while True:
+        if keyboard.is_pressed('enter'):
+            break
+        if keyboard.is_pressed('space'):
+            generate_png = False
+            break
 
+# 执行PNG生成
+if generate_png:
+    for svg_type in ['default', 'rhythm']:
+        svg_path = os.path.join(os.path.dirname(__file__), 'charts', folder, f'{svg_type}_{chart}.svg')
+        
+        with open(svg_path, 'r', encoding='utf-8') as f:
+            svg_content = f.read()
+        combined_image = Image.new('RGB', (segment_width, total_height), (0, 0, 0))
+        for i in range(num_segments):
+            start_x = i * 2500
+            current_width = min(2820, svg_width - start_x)
+            
+            viewbox_match = re.search(r'viewBox="([^"]+)"', svg_content)
+            new_viewbox = f"{start_x} 0 {current_width} {svg_height}"
+            
+            if viewbox_match:
+                modified = svg_content.replace(f'viewBox="{viewbox_match.group(1)}"', f'viewBox="{new_viewbox}"')
+            else:
+                modified = re.sub(r'<svg([^>]*)>', f'<svg\\1 viewBox="{new_viewbox}">', svg_content)
+            png_data = cairosvg.svg2png(bytestring=modified, output_width=int(current_width * 6), output_height=288)
+            segment = Image.open(io.BytesIO(png_data))
+            segment_png = Image.new('RGB', (16920 , 288), (0, 0, 0))
+            segment_png.paste(segment, (0, 0), segment)
+            combined_image.paste(segment_png, (0, i * segment_height))
+        
+        # 保存拼接后的PNG
+        output_path = os.path.join(frame_dir, f'{svg_type}_{chart}.png')
+        combined_image.save(output_path, compress_level=1, optimize=True)
+        print(f"已创建{svg_type}纵向拼接PNG: {output_path} ({combined_image.size})")
 
+# 加载拼接后的PNG
+default_image = Image.open(default_png_path)
+rhythm_image = Image.open(rhythm_png_path)
+actual_bpm_image = Image.open(actual_bpm_path)
 
+# 获取音频时长
+audio_duration = len(AudioSegment.from_mp3(audio_path)) / 1000.0     #*0#测试用
+duration = audio_duration + intro_duration + 2    #*0#测试用
+print(f"音频时长: {audio_duration:.2f}秒")
+total_frames = int(duration * fps)
 
+# 加载字体
+font_path_a = os.path.join(os.path.dirname(__file__), "fonts", "noto-sans-extracondensed.ttf")
+font_path_b = os.path.join(os.path.dirname(__file__), "fonts", "Exo-VariableFont_wght.ttf")
+font_small = ImageFont.truetype(font_path_a, 24)
+font_actual = ImageFont.truetype(font_path_a, 28)
+font_large = ImageFont.truetype(font_path_a, 65)
+font_exo = ImageFont.truetype(font_path_b, 28)
+font_exo.set_variation_by_axes([500])
 
+# 渲染帧
+start_time = time.time()
+white = (255, 255, 255, 255)
+ease_values = [0, 0.05, 0.153, 0.295, 0.445, 0.576, 0.683, 0.767, 0.834, 0.885, 0.925, 0.954, 0.976, 0.99, 0.998, 1]
 
+# 计算滚动距离函数
+def calculate_distance(frame_num):
 
+    time_sec = frame_num / fps
+    first_bpm = original_timing[0][1] * original_timing[0][2]
+    
+    # 适配音乐开始前
+    if time_sec <= intro_duration:
+        distance = time_sec * first_bpm / 60 * 288
+        return distance
+    music_time = time_sec - intro_duration
+    total_distance = beat_offset * 288
+    
+    # 查找当前音乐时间对应的timing段
+    for i in range(len(original_timing)):
+        start_time = original_timing[i][0] / 1000
+        bpm = original_timing[i][1] * original_timing[i][2]
+        end_time = original_timing[i + 1][0] / 1000 if i + 1 < len(original_timing) else duration
+        timing_duration = end_time - start_time
 
+        # 如果音乐时间在当前段之后，计算整个段的距离
+        if music_time > end_time:
+            total_distance += timing_duration * bpm / 60 * 288
+        # 如果音乐时间在当前段内，计算部分距离
+        else:
+            if timing_duration > 0.005:
+                time_in_segment = music_time - start_time
+                total_distance += time_in_segment * bpm / 60 * 288
+            break
+    
+    return total_distance
 
+# 获取当前bpm数值函数
+def bpm_display(frame_num):
 
+    time_sec = frame_num / fps
+    if not timing_info:
+        return 0
+    music_time = time_sec - intro_duration
+    current_bpm = timing_info[0][1] * timing_info[0][4]
+    
+    # 查找当前音乐时间对应的timing段
+    for i in range(len(timing_info)):
+        start_time = timing_info[i][0] / 1000
+        bpm = timing_info[i][1]
+        end_time = timing_info[i + 1][0] / 1000 if i + 1 < len(timing_info) else duration
+        if music_time <= end_time:
+            current_bpm = bpm * timing_info[i][4]
+            break
+    
+    return current_bpm, bpm
 
+# 获取拍号函数
+def get_time_signature(frame_num):
+    time_sec = frame_num / fps
+    if not timing_info:
+        return "4/4"
+    music_time = time_sec - intro_duration
+    
+    # 查找当前音乐时间对应的timing段
+    for i in range(len(timing_info)):
+        start_time = timing_info[i][0] / 1000
+        bpm = timing_info[i][1] * timing_info[i][4]
+        end_time = timing_info[i + 1][0] / 1000 if i + 1 < len(timing_info) else duration
+        if music_time > end_time:
+            continue
+        else:
+            note_value_per_beat = timing_info[i][3] / timing_info[i][4]
+            beats_per_measure = timing_info[i][2] * timing_info[i][3] / 4
+            return f"{beats_per_measure * note_value_per_beat.denominator}/{note_value_per_beat.numerator}"
+    return "4/4"
 
-    # 生成嵌入的 script 内容
-html_content = f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>节奏解析</title>
-    <style>
-        body {{
-            margin: 0;
-            overflow: hidden;
-            padding-top: 50px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-        }}
-        .scale-container {{
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%) scale({width});
-            transform-origin: top left;
-            width: 100%; 
-            height: 100%; 
-            overflow: hidden;
-        }}
-        .svg-container {{
-            width: 100%;
-            height: 100%;
-            position: absolute;
-            mask-image: linear-gradient(to right, transparent 12.8%, black 16.8%);
-            -webkit-mask-image: linear-gradient(to right, transparent 12.8%, black 16.8%);
-        }}
-        .scrolling-svg {{
-            position: absolute;
-            top: 50px;
-            left: 0;
-            transform-origin: top left;
-            transition: transform 1s linear;
-            transform: scale(4) translateX(0);
-            will-change: transform, transition;
-            z-index: 1;
-        }}
-        .default-svg {{
-            position: absolute;
-            top: 50px;
-            left: 0;
-            transform-origin: top left;
-            transition: transform 1s linear;
-            transform: scale(4) translateX(0);
-            will-change: transform, transition;
-            z-index: 0;
-        }}
-        @keyframes rotateAnimation {{
-            0% {{ transform: rotate(0deg); }}
-            100% {{ transform: rotate(360deg); }}
-        }}
-        .title {{
-            font-size: 96px;
-            font-weight: bold;
-            text-align: center;
-            margin-bottom: 80px;
-        }}
-        .left-pentagon {{
-            position: absolute;
-            top: 50px;
-            width: 173.2px;
-            height: 130.8px;
-            clip-path: polygon(0% 0%, 87.5% 0%, 100% 50%, 87.5% 100%, 0% 100%);
-        }}
-        .right-pentagon {{
-            position: absolute;
-            top: 50px;
-            width: 173.2px;
-            height: 130.8px;
-            clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%, 12.5% 50%);
-        }}
-        .outer-hexagon {{
-            position: absolute;
-            top: 58.8px;
-            left: 16px;
-            width: 110px;
-            height: 110px;
-            clip-path: polygon(
-                50% 5%, 
-                89% 27.5%, 
-                89% 72.5%, 
-                50% 95%, 
-                11% 72.5%, 
-                11% 27.5%
-            );
-            background-color: white;
-            z-index: 5;
-            animation: rotateAnimation {rotate}s linear infinite;
-        }}
+start_distance = calculate_distance((intro_duration + start * 0.001)* fps)
+measure_start = 1
 
-        .inner-hexagon {{
-            width: 102px;
-            height: 102px;
-            margin: 4px;
-            background-color: #282828;
-            clip-path: polygon(
-                50% 5%, 
-                89% 27.5%, 
-                89% 72.5%, 
-                50% 95%, 
-                11% 72.5%, 
-                11% 27.5%
-            );
-        }}
+# 根据滚动距离计算小节号
+def get_measure_number(distance):
+    global measure_positions
+    beats_from_start = distance / 288 + 16 - beat_offset
+    
+    # 找到最后一个小于等于当前拍数的小节线
+    measure_index = 0
+    for i, measure_beat in enumerate(measure_positions):
+        if measure_beat - 0.01 <= beats_from_start:
+            measure_index = i - measure_start
+        else:
+            break
+    return measure_index
 
-        .bpm-label {{
-            position: absolute;
-            top: 91.2px;
-            left: 71.2px;
-            transform: translate(-50%, -50%);
-            color: white;
-            font-family: 'Noto Sans ExtraCondensed', sans-serif;
-            font-size: 16px;
-            z-index: 6;
-            text-align: center;
-        }}
+measure_start = get_measure_number(start_distance)
 
-        .bpm-number {{
-            position: absolute;
-            top: 84.8px;
-            left: 43.2px;
-            transition: color 0.5s ease;
-            color: white;
-            will-change: transform, transition, color;
-            font-family: 'Noto Sans ExtraCondensed', sans-serif;
-            font-size: 44px;
-            z-index: 6;
-            text-align: center;
-        }}
-        .absolute-circle {{
-            position: absolute;
-            top: 68px;
-            left: 190px;
-            width: 56px;
-            height: 56px;
-            background-color: transparent;
-            border: 2px solid white;
-            border-radius: 50%;
-            z-index: 6;
-        }}
+# 计算缓动动画
+def ease_animation(frame_num):
+    color = white
+    target_color = (255, 0, 0, 255)
+    scale = 1.0
+    frames_since_change = 0
+    
+    # 获取当前音乐时间
+    time_sec = frame_num / fps
+    music_time = time_sec - intro_duration
+    
+    # 计算距离最近一次BPM变化的帧数
+    for timestamp, direction in reversed(bpm_change):
+        change_time = timestamp / 1000
+        time_diff = music_time - change_time
+        if 0 <= time_diff < 0.5:
+            frames_since_change = int(time_diff * fps) + 1
+            target_color = (255, 0, 0, 255) if direction == 1 else (0, 128, 255, 255)
+            break
+        else:
+            frames_since_change = 0
+    
+    # 计算动画进度
+    progress_frame = frames_since_change if 1 <= frames_since_change <= 30 else 0
 
-        .actual-bpm-container {{
-            position: absolute;
-            top: 147px;
-            left: 10px;
-            background-color: rgba(80, 80, 80, 0.8);
-            color: white;
-            width: 122px;
-            height: 28px;
-            border-radius: 7px;
-            font-family: 'Noto Sans ExtraCondensed', sans-serif;
-            font-size: 19px;
-            display: none; /* 初始隐藏 */
-            text-align: center;
-            z-index: 7;
-        }}
-    </style>
-</head>
-<body>
-<div class="scale-container">
-    <object class="default-svg" type="image/svg+xml" data="default_{chart}.svg"></object>
-    <div class="svg-container">
-        <object class="scrolling-svg" type="image/svg+xml" data="rhythm_{chart}.svg"></object>
-    </div>
-    <div class="left-pentagon" style="background-color: #282828; z-index: 2; left: 0px;"></div>
-    <div class="left-pentagon" style="background-color: #ffffff; z-index: 3; left: -7.2px;"></div>
-    <div class="left-pentagon" style="background-color: #282828; z-index: 4; left: -18px;"></div>
-    <div class="right-pentagon" style="background-color: #282828; z-index: 2; left: 1224px;"></div>
-    <div class="right-pentagon" style="background-color: #ffffff; z-index: 3; left: 1231.2px;"></div>
-    <div class="right-pentagon" style="background-color: #282828; z-index: 4; left: 1238.4px;"></div>
-    <div class="outer-hexagon">
-        <div class="inner-hexagon"></div>
-    </div>
-    <div class="bpm-label">BPM</div>
-    <div class="bpm-number"></div>
-    <div class="absolute-circle"></div>
-    <div class="actual-bpm-container" id="actualBpmContainer">
-        Actual BPM: <span id="actualBpmValue"></span>
-    </div>
-</div>
+    if progress_frame > 0:
+        if progress_frame <= 15:
+            progress = ease_values[progress_frame]
+            color = target_color
+            scale = 1.0 + 0.1 * progress
+        else:
+            progress = ease_values[progress_frame - 15]
+            r = int(target_color[0] + (255 - target_color[0]) * progress)
+            g = int(target_color[1] + (255 - target_color[1]) * progress)
+            b = int(target_color[2] + (255 - target_color[2]) * progress)
+            color = (r, g, b, 255)
+            scale = 1.1 - 0.1 * progress
+    
+    return color, scale
 
-<script>
-    document.addEventListener("DOMContentLoaded", function() {{
-        const folder = `{folder}`;
-        const speed = `{speed}`;
-        const offset = `{offset}`;
-        const actualBpmContainer = document.getElementById('actualBpmContainer');
-        const actualBpmValue = document.getElementById('actualBpmValue');
+# 启动ffmpeg进程，从stdin读取rawvideo
+output_video = os.path.join(os.path.dirname(__file__), 'charts', folder, f'output_{chart}.mp4')
+def setup_ffmpeg_pipe():
+    ffmpeg_cmd = [
+        'ffmpeg',
+        '-y',
+        '-f', 'rawvideo',
+        '-pix_fmt', 'rgb24',
+        '-s', '1920x192',
+        '-r', str(fps),
+        '-i', 'pipe:0',
+        '-f', 'lavfi',
+        '-i', f'anullsrc=channel_layout=stereo:sample_rate=44100:duration={intro_duration}',
+        '-i', audio_path,
+        '-filter_complex',
+        '[1:a][2:a]concat=n=2:v=0:a=1[audio]',
+        '-c:v', 'libx264',
+        '-pix_fmt', 'yuv420p',
+        '-crf', '18',
+        '-preset', 'fast',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+        '-map', '0:v:0',
+        '-map', '[audio]',
+        output_video
+    ]
+    
+    return subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        // 嵌入 timing.txt 的内容
-        const timingText = `{timing_content}`;
-        const timingRegex = /timing\\((\\d+),\\s*(\\d+\\.?\\d*),\\s*(\\d+\\.?\\d*),\\s*(\\d+\\.?\\d*)\\);/g;
+# 预计算alpha遮罩
+alpha_values = np.zeros(1920, dtype=np.uint8)
+start_fade = int(1920 * 0.128)
+end_fade = int(1920 * 0.168)
+if start_fade < end_fade:
+    fade_length = end_fade - start_fade
+    fade_values = np.linspace(0, 255, fade_length, dtype=np.uint8)
+    alpha_values[start_fade:end_fade] = fade_values
+alpha_values[end_fade:] = 255
 
-        let match;
-        const timings = [];
+ffmpeg_process = setup_ffmpeg_pipe()
 
-        while (match = timingRegex.exec(timingText)) {{
-            const bpm = parseFloat(match[2]);
-            let timestamp = parseFloat(match[1]) - offset;
-            timings.push({{ timestamp, bpm }});
-        }}
+# 渲染帧主函数
+with tqdm(total=total_frames, desc="渲染帧", unit="帧") as pbar:
+    
+    # 渲染每一帧
+    for frame_num in range(int(total_frames)):
+        distance = calculate_distance(frame_num)
+        current_bpm, bpm = bpm_display(frame_num)
+        filename = f"frame_{frame_num:05d}.png"
+        output_path = os.path.join(frame_dir, filename)
+        
+        segment_index = int(distance // 15000)
+        x_offset = distance % 15000
+        if segment_index >= num_segments:
+            segment_index = num_segments - 1
+            x_offset = min(x_offset, 15000 - 1920)
+        y_offset = segment_index * segment_height
+        
+        # 裁剪图片
+        default_crop = default_image.crop((
+            x_offset, y_offset,
+            x_offset + 1920, y_offset + 192
+        )).convert('RGBA')
+        rhythm_crop = rhythm_image.crop((
+            x_offset, y_offset,
+            x_offset + 1920, y_offset + 192
+        )).convert('RGBA')
+        
+        # 对rhythm_crop应用渐变遮罩
+        rhythm_array = np.array(rhythm_crop)
+        height, width, _ = rhythm_array.shape
+        rhythm_array[:, :, 3] = np.repeat(alpha_values[np.newaxis, :], height, axis=0)
+        rhythm_crop = Image.fromarray(rhythm_array, 'RGBA')
+        
+        # 合成图像
+        canvas = Image.new('RGBA', (1920, 192)) # 创建临时画布
+        canvas.paste(default_crop, (0, 0)) # 叠加default_crop
+        canvas = Image.alpha_composite(canvas, rhythm_crop) # 叠加rhythm_crop
+        canvas = Image.alpha_composite(canvas, border_frames[frame_num % 30]) # 叠加边框
+        if current_bpm != bpm:
+            canvas = Image.alpha_composite(canvas, actual_bpm_image) # 叠加实际BPM边框
 
-        // 根据speed调整BPM
-        timings[0].bpm *= speed;
-        for (let i = 1; i < timings.length; i++) {{
-            timings[i].bpm *= speed;
-            timings[i].timestamp += (4 * 48 * 4 - 218 / 4) / timings[0].bpm / 0.8 * 1000;
-        }}
+        # 绘制拍号文字
+        draw = ImageDraw.Draw(canvas)
+        draw.text((10, 2), get_time_signature(frame_num), font=font_exo, fill=white)
+        
+        # 绘制小节号文字
+        measure_index = get_measure_number(distance)
+        if measure_index > 0:
+            measure_text = f"{measure_index}"
+            text_width = draw.textlength(measure_text, font=font_exo)
+            draw.text((198 - text_width, 2), measure_text, font=font_exo, fill=white)
+       
+        # 绘制BPM文字
+        text_color, text_scale = ease_animation(frame_num)
+        bpm_text = f"{round(current_bpm + 0.01)}"
 
-        let scrollDistance = 0.0;
-        //let animationStartTime = Date.now() + 14500 * 60 / timings[0].bpm;  // 记录动画开始时间
+        # 绘制实际BPM文字
+        if current_bpm != bpm:
+            actual_bpm_text = f"Actual BPM: {round(bpm + 0.01)}"
+            text_width = draw.textlength(actual_bpm_text, font=font_actual)
+            draw.text((106 - text_width // 2, 145), actual_bpm_text, font=font_actual, fill=white)
+ 
+        
+        # 获取原始字体尺寸
+        bbox_original = font_large.getbbox(bpm_text)
+        orig_width = bbox_original[2] - bbox_original[0]
+        orig_height = bbox_original[3] - bbox_original[1]
 
-        const playSound = (soundFile, volume) => {{
-            const audio = new Audio(soundFile);
-            audio.volume = volume;
-            audio.play();
-        }};
+        if abs(text_scale - 1.0) > 0.001:
+            # 创建临时文字图像
+            temp_text_img = Image.new('RGBA', (orig_width, orig_height * 2), (0, 0, 0, 0))
+            temp_draw = ImageDraw.Draw(temp_text_img)
+            temp_draw.text((0, 0), bpm_text, font=font_large, fill=text_color)
+            scaled_width = int(orig_width * text_scale)
+            scaled_height = int(orig_height * text_scale * 2)
+            
+            # 缩放文字图像
+            scaled_img = temp_text_img.resize((scaled_width, scaled_height), Image.Resampling.LANCZOS)
+            x_draw = 106 - scaled_width // 2
+            y_draw = 53 - (scaled_height - orig_height * 2) * 3 // 8
+            canvas.paste(scaled_img, (x_draw, y_draw), scaled_img)
+        else:
+            # 无缩放时直接绘制
+            bbox_draw = font_large.getbbox(bpm_text)
+            x_draw = 106 - (bbox_draw[2] - bbox_draw[0]) // 2
+            draw.text((x_draw, 53), bpm_text, font=font_large, fill=text_color)
+        
+        # 转换回RGB模式并保存
+        canvas = canvas.convert('RGB')
+        frame_data = np.array(canvas).tobytes()
+        ffmpeg_process.stdin.write(frame_data)
+        
+        pbar.update(1)
 
-        // 处理音符播放和滚动的动画
-        let startTime = 0;
-        let delayTime = 10;
-        const scrollAnimation = (index, previousBpm, previousTimestamp) => {{
-            if (index < timings.length) {{
-                const {{ bpm, timestamp }} = timings[index];
-                let nextTimestamp;
+total_time = time.time() - start_time
+print(f"渲染完成！总时间: {total_time:.1f}秒, 平均速度: {total_frames/total_time:.1f}帧/秒")
 
-                if (index + 1 < timings.length) {{
-                    nextTimestamp = timings[index + 1].timestamp;
-                }} else {{
-                    nextTimestamp = {longtime};
-                }}
-        if (index != 0) {{
-            delayTime = Date.now() - startTime - (timestamp - previousTimestamp);
-            }}
-            startTime = Date.now();  
+ffmpeg_process.stdin.close() 
+ffmpeg_process.wait()
 
-                const actualBpm = bpm / speed;
-                const duration = (nextTimestamp - timestamp + 1000) / 1000 / {slowtime};
-                if (index != 0) {{
-                    scrollDistance += (duration * bpm - previousBpm) * 192 / 60 / 4 * {slowtime};
-                }} else {{
-                    scrollDistance += (duration * bpm) * 192 / 60 / 4 * {slowtime};
-                }}
-                const scrollingSvg = document.querySelector(".scrolling-svg");
-                const defaultSvg = document.querySelector(".default-svg");
-
-                scrollingSvg.style.transition = defaultSvg.style.transition = `transform ${{duration}}s linear`;
-                scrollingSvg.style.transform = defaultSvg.style.transform = `scale(4) translateX(-${{scrollDistance}}px)`;
-
-                const bpmNumberDiv = document.querySelector(".bpm-number");
-
-                if (bpmNumberDiv) {{
-                    let bpmText = Math.round(bpm).toString();
-                    if (bpmText < 100) {{
-                        bpmText = " " + bpmText;
-                    }}
-                    bpmNumberDiv.textContent = bpmText;
-
-                    if (index > 0) {{
-                        bpmNumberDiv.style.transition = 'color 0s ease, transform {easea}s ease';
-                        bpmNumberDiv.style.color = bpm < previousBpm ? '#0080ff' : bpm > previousBpm ? 'red' : 'white';
-                        bpmNumberDiv.style.transform = bpm !== previousBpm ? 'scale(1.1)' : 'scale(1)';
-                        setTimeout(() => {{
-                            bpmNumberDiv.style.transition = 'color {easeb}s ease, transform {easea}s ease';
-                            bpmNumberDiv.style.color = 'white';
-                            bpmNumberDiv.style.transform = 'scale(1)';
-                        }}, 250);
-                    }}
-                }}
-
-                actualBpmValue.textContent = actualBpm.toFixed(0);
-                if (speed != 1) {{
-                    actualBpmContainer.style.display = 'block';
-                }}
-
-                if (index + 1 < timings.length) {{
-                    setTimeout(() => scrollAnimation(index + 1, bpm, timestamp), nextTimestamp - timestamp - delayTime)/{slowtime};
-                }}
-            }}
-        }};
-
-    function loadAudio(src) {{
-        return new Promise(resolve => {{
-            const audio = new Audio();
-            audio.src = src;
-            audio.oncanplaythrough = () => resolve(audio);
-        }});
-    }}
-
-        (async () => {{
-            const noteAudio = await loadAudio("note_{chart}.wav");
-            setTimeout(() => {{noteAudio.play();}}, 14850 * 60 / timings[0].bpm);
-            scrollAnimation(0, timings[0].bpm, 0);
-        }})();
-    }});
-</script>
-</body>
-</html>"""
-
-
-
-
-
-
-html_path = os.path.join(os.path.dirname(__file__), 'charts', folder, f'index_{chart}.html')
-with open(html_path, 'w', encoding='utf-8') as script_file:
-    script_file.write(html_content)
-
-print("index.html 已完成替换内容")
-
-# 自动打开保存的SVG文件
-webbrowser.open(html_path)
+# 检查输出文件
+if os.path.exists(output_video):
+    file_size = os.path.getsize(output_video) / (1024*1024)
+    print(f"视频合成成功: {output_video}")
+    print(f"文件大小: {file_size:.2f} MB")
+    print("渲染完成！")
+else:
+    print("错误：视频文件未生成")
