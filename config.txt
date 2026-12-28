@@ -1,0 +1,5 @@
+folder=
+chart=2
+source=auto
+volume=0.7
+offset=0

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>节奏解析 · 本地工作台</title><link rel="stylesheet" href="/style.css?v=studio-40"></head>
+<body>
+<aside id="shelf" aria-label="谱面库">
+  <div class="brand"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10v4m4-9v14m5-17v20m5-15v10m4-7v4"/></svg></span>节奏解析<button id="close-shelf" aria-label="收起谱面库"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
+  <label class="searchbox"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 17l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0"/></svg><input id="search" type="search" placeholder="搜索谱面…" aria-label="搜索谱面"></label>
+  <div id="filters" aria-label="筛选游戏" role="group"><button data-game="all" aria-pressed="true">全部</button><button data-game="arcaea" aria-pressed="false">Arcaea</button><button data-game="phi" aria-pressed="false">Phigros</button></div>
+  <div class="library-label">谱面库 <span id="chart-count"></span><button id="sort-library">最近修改 ↓</button></div>
+  <div id="library" class="library"></div>
+  <footer><span id="connection" class="connection"><i></i>本机已连接</span><button id="video-cache"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M6 7l1 14h10l1-14M9 7V3h6v4m-5 4v6m4-6v6"/></svg>缓存清理</button></footer>
+</aside>
+<dialog id="drawer" aria-label="谱面库"></dialog>
+<main>
+  <header><button id="toggle-shelf" aria-label="切换谱面库" title="切换谱面库" aria-controls="shelf"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM9 4v16"/></svg></button>
+  <nav aria-label="工作台导航"><a href="#setup"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z"/></svg>谱面</a><a href="#play"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>预览</a><a href="#time"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2"/></svg>Timing</a><a href="#files"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6V4h7l3 3h10v13H2z"/></svg>输出<span id="task-indicator" hidden></span></a></nav>
+  <button id="import-chart" class="primary" aria-label="导入谱面"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg><span>导入谱面</span></button></header>
+  <div class="workspace">
+  <section id="setup" class="panel setup">
+    <div class="section-title"><div class="track-title"><span id="game-badge">谱面</span><h1 id="title">选择一张谱面</h1></div><div class="options"><label><input id="version" type="checkbox">就近标注</label><label><input id="a192" type="checkbox">192 分音分度</label></div></div>
+    <div class="fields">
+      <label>谱面文件夹<select id="folder"></select></label>
+      <label>曲名<input id="song-title" type="text" maxlength="180" placeholder="默认使用文件夹名"></label>
+      <label>难度编号<select id="chart"><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+      <label>谱面类型<select id="source"><option value="arcaea">Arcaea · AFF</option><option value="phi">Phigros · JSON</option></select></label>
+
+      <label>音乐音量<input id="volume" type="number" min="0.01" max="2" step="0.05" value="0.7"></label>
+      <label id="base-bpm-setting">Base BPM<input id="base-bpm" type="number" min="0.01" step="any"></label>
+      <label id="phi-fallback-setting" hidden>兜底网格<select id="phi-fallback"><option value="128">128 分 · 默认</option><option value="96">96 分</option></select></label>
+      <label id="arc-fragment-setting" hidden>碎蛇过滤<select id="arc-fragment"><option value="default">默认（100ms）</option><option value="disable">不过滤</option><option value="16">16分</option><option value="12">12分</option><option value="8">8分</option></select></label>
+    </div>
+    
+  </section>
+  <div class="steps" id="steps">
+    <button data-stage="prepare"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v6h5M9 13h6m-6 4h4"/></svg><span class="step-number">01</span><div><strong>处理谱面</strong><small>AFF 预处理</small></div><span>↗</span></button>
+    <button data-stage="analyze"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10v4m4-9v14m5-17v20m5-15v10m4-7v4"/></svg><span class="step-number">02</span><div><strong>分析节奏</strong><small>提取时值与标记</small></div><span>↗</span></button>
+    <button data-stage="svg"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v18H3zM3 12h4l3-5 4 10 3-5h4"/></svg><span class="step-number">03</span><div><strong>绘制节奏图</strong><small>生成 SVG</small></div><span>↗</span></button>
+    <button data-stage="video"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h13v12H2zM15 10l7-4v12l-7-4"/></svg><span class="step-number">04</span><div><strong>渲染素材</strong><small>音频、节奏与俯视</small></div><span>↗</span></button>
+    <button data-stage="compose"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg><span class="step-number">05</span><div><strong>合成视频</strong><small>逐帧对轴与合成</small></div><span>↗</span></button>
+    <button data-stage="cover"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M16 8h.3v.3H16z"/></svg><span class="step-number">06</span><div><strong>生成封面</strong><small>4:3 与 16:9</small></div><span>↗</span></button>
+  </div>
+  <div id="workflow-summary" class="workflow-summary" aria-live="polite"><span id="workflow-message">选择谱面后显示当前状态和建议的下一步。</span><button id="open-live-edit" type="button" class="secondary">打开即时编辑</button></div>
+  <section id="play" class="panel preview-launcher">
+    <div class="preview-head"><div><h2>即时预览</h2><p id="preview-description">俯视直接读取原始 AFF，下方滚动预览共用播放控制。</p></div><div class="button-row"><button id="back-live" hidden>返回实时预览</button><button id="view-options" hidden aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6m4 0h8M3 17h11m4 0h3"/><circle cx="11" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>俯视设置</button><button id="focus-preview" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V3h6M15 3h6v6M3 15v6h6m6 0h6v-6"/></svg><span>专注预览</span></button></div></div>
+    <div id="topview-layout" class="topview-layout" hidden>
+    <aside id="live-sidebar" class="live-sidebar">
+    <div id="player-editing-slot"></div>
+    </aside>
+    <div id="topview-content" aria-label="俯视画面"></div>
+    </div>
+    <div id="preview-panel" class="preview-panel inline"><div id="preview-heading" class="section-title"><h2 id="preview-title">正在准备预览…</h2></div><div id="preview-content"></div></div>
+    <div id="live-playback" hidden><div id="track-playback"></div></div>
+  </section>
+  <section id="time" class="panel timing-panel">
+    <div class="section-title"><div><h2>Timing 编辑器</h2><p>编辑拍号、倍率与节拍线</p></div><div class="button-row"><span id="dirty">已保存</span><button id="reload">重新读取</button><button id="save" hidden>保存 timing</button></div></div>
+    <div class="timing-first-beat"><label>首音起点<span class="timing-origin"><input id="note-start" type="text" value="0" placeholder="毫秒 / 1:2 / :-1/2"><button id="convert-note-start" type="button">转拍数</button></span></label><label>第一小节起点<span class="timing-origin"><input id="measure-start" type="text" placeholder="毫秒 / :3，留空沿用首音规则"><button id="convert-measure-start" type="button">转拍数</button></span></label><label>音频偏移<span class="timing-origin"><input id="offset" type="text" value="0" placeholder="毫秒 / :1/2"><button id="convert-offset" type="button">转拍数</button></span></label><small id="first-note-hint" class="hint">均可填整数毫秒。首音用“小节:拍”，小节头为第 1 拍；:-1/2 表示第一小节前半拍。小节起点的 :拍数 从音乐 0ms 起算；音频偏移的 :0 表示无偏移。</small></div>
+    <div class="editor-tabs"><button class="active" data-tab="visual">可视编辑</button><button data-tab="raw">原始文本</button><span id="timing-name">timing_3.txt</span></div>
+    <div id="visual-editor">
+      <div class="table-wrap timing-table-wrap"><table class="timing-table"><colgroup><col class="timing-number-col"><col class="timing-position-col"><col class="timing-value-col"><col class="timing-value-col"><col class="timing-small-col"><col class="timing-small-col"><col class="timing-small-col"><col class="timing-actions-col"></colgroup><thead><tr><th>序号</th><th>位置</th><th>BPM</th><th>小节总长</th><th>分母</th><th>倍率</th><th>节拍线</th><th>操作</th></tr></thead><tbody id="timing-rows"></tbody></table></div>
+      <p class="hint timing-position-hint">位置支持毫秒或“小节:拍+偏移”，例如 2:、3:3、3:3+1/2；:3/2 表示从音乐 0ms 起的 1.5 拍。拍为四分音符。</p>
+      <details class="line-editor" id="line-editor"><summary>小节内节拍线</summary><p><button type="button" id="back-row">返回所选行</button> 位置从 0 开始，以四分音符拍为单位。</p><div class="line-fields"><label>细拍线 <code>beats</code><input id="beats" placeholder="留空沿用自动规则；如 0, 1, 2, 3"></label><label>粗拍线 <code>accents</code><input id="accents" placeholder="如 0.75, 1.5, 3；[] 表示关闭"></label><button id="apply-lines">应用到本行</button></div><div id="beat-preview" class="beat-preview"></div><small class="hint">同一段内逐小节重复，到下一条 timing 结束。不会推算或修改倍率。</small></details>
+    </div>
+    <div id="raw-editor" hidden><textarea id="timing-text" spellcheck="false" aria-label="Timing 原始文本"></textarea><p class="hint raw-hint">位置支持毫秒、2:、3:3、3:3+1/2；拍始终为四分音符。第六个参数如 {"beats":[0,1,2],"accents":[0.75,3]}。保存前会校验，直接覆盖原文件。</p></div>
+  </section>
+  <div id="files" class="bottom-grid">
+    <section class="panel job-panel"><div class="section-title"><div><h2>任务进度</h2><p id="job-label">就绪，等待开始</p></div><button id="cancel" disabled>停止任务</button></div><div class="progress-heading"><strong id="progress-percent">等待任务</strong><span id="progress-steps"></span></div><div class="progress" role="progressbar" aria-label="当前步骤进度"><div id="progress-bar"></div></div><p id="progress-detail" class="progress-detail">开始任务后显示完成数量、用时和预计剩余时间。</p><details id="log-details"><summary>查看详细日志</summary><pre id="logs" role="log" aria-live="off">选择操作后，运行日志会显示在这里。</pre></details></section>
+    <section class="panel output-panel"><div class="section-title"><div><h2>输出文件</h2><p>预览并查看生成结果</p></div><button id="refresh-artifacts" aria-label="刷新输出">↻</button></div><div id="artifacts" class="artifacts"><div class="empty">尚无生成结果</div></div><div id="environment" class="environment"></div></section>
+  </div>
+</div></main>
+
+<section id="task-dock" aria-label="运行中的任务" hidden>
+  <div class="dock-content">
+    <div class="dock-summary"><strong id="dock-label"></strong><span id="dock-meta"></span></div>
+    <div class="progress" role="progressbar" aria-label="当前步骤进度"><div id="dock-bar"></div></div>
+    <strong id="dock-percent"></strong>
+    <button id="dock-log" aria-controls="log-details">日志</button>
+    <button id="dock-cancel" aria-label="停止当前任务">停止</button>
+  </div>
+</section>
+<dialog id="view-dialog" aria-labelledby="topview-title">
+    <div id="topview-settings">
+      <h2 id="topview-title">正在准备预览…</h2>
+      <div class="fields">
+      <label>Side<select id="topview-side"><option value="light">光侧</option><option value="dark" selected>暗侧</option><option value="colorless">消色侧</option></select></label>
+      <label>轨道皮肤<select id="topview-skin"><option value="arcaea:auto">材质包 · 跟随 Side</option></select></label>
+      <label>视野拍数<input id="topview-beats" type="number" min="0.01" max="128" step="any" value="4"><small>以谱面 base BPM 的拍为单位</small></label>
+      </div>
+    </div>
+    <form method="dialog" class="button-row"><button class="primary">完成</button></form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<dialog id="unsaved-dialog"><h2>Timing 尚未保存</h2><p>保存当前修改后再继续，或放弃这次修改。</p><div class="button-row"><button id="unsaved-cancel">取消</button><button id="unsaved-discard">放弃修改</button><button id="unsaved-save" class="primary">保存并继续</button></div></dialog>
+<dialog id="prepare-dialog" aria-labelledby="prepare-title"><form method="dialog"><h2 id="prepare-title">处理谱面</h2><p>保存碎蛇设置本身不会修改处理谱。放宽阈值不会恢复此前被忽略的音符。</p><div class="prepare-choices"><button value="rebuild"><strong>从原谱重建</strong><span>重新生成处理谱并在同一任务中分析节奏，会覆盖已有时值、显隐、虚线和倚音。要恢复已忽略内容，请选此项。</span></button><button id="prepare-refilter" value="refilter"><strong>只重新过滤现有处理谱</strong><span>只追加忽略碎蛇，保留已有显隐与其他编辑；放宽阈值不会恢复已忽略对象。</span></button></div><p class="hint">单独更新时值可使用上方“分析节奏”。</p><div class="button-row"><button value="cancel" autofocus>取消</button></div></form></dialog>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-message"></p><div class="button-row"><button value="cancel" autofocus>取消</button><button id="confirm-action" class="primary" value="confirm">确认</button></div></form></dialog>
+<dialog id="import-dialog" aria-labelledby="import-title">
+  <h2 id="import-title">导入谱面</h2>
+  <label>来源<select id="import-source"><option value="arc">Arcaea 压缩包</option><option value="phi">Phigros 曲库</option></select></label>
+  <section id="import-arc">
+    <label>选择压缩包<input id="import-file" type="file" accept=".arc,.zip,application/zip"></label>
+    <p>支持无扩展名的音频和难度文件，以及按曲目目录存放的 OGG 和 AFF。</p>
+  </section>
+  <section id="import-phi" hidden>
+    <form id="import-search"><label>曲名或曲师<input id="import-query" type="search" required maxlength="160"></label><button type="submit">搜索</button></form>
+    <label>曲目<select id="import-song" size="5" aria-label="搜索结果"></select></label>
+    <label>难度<select id="import-difficulty"></select></label>
+    <p>资源来自 <a href="https://swordalt.github.io/phigros-chart-downloader/" target="_blank" rel="noopener noreferrer">Phigros Chart Downloader</a> 使用的曲库。</p>
+  </section>
+  <p id="import-status" role="status"></p>
+  <div class="button-row"><button id="import-close" autofocus>关闭</button><button id="import-submit" class="primary">导入压缩包</button></div>
+</dialog>
+<script src="/ui.js?v=studio-27"></script><script src="/topview.js?v=studio-28"></script><script src="/timing.js?v=studio-29"></script><script src="/player.js?v=studio-42"></script><script src="/composition.js?v=subpixel-12"></script><script src="/cover.js?v=clipboard-default-2"></script><script src="/import.js?v=1"></script><script src="/jobs.js?v=studio-29"></script><script src="/preview.js?v=studio-36"></script><script src="/app.js?v=studio-39"></script>
+</body></html>

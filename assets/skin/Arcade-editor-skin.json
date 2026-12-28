@@ -1,0 +1,1028 @@
+{
+	"note": {
+		"default-name": "normal",
+		"light": {
+			"tapnote": "note",
+			"holdnote": "note_hold",
+			"holdnote-highlight": "note_hold_hi",
+			"arctap": "tap_l",
+			"connection-line-colour": "#78C8DC",
+			"arc-red-low": "#F0699B",
+			"arc-blue-low": "#19A0EB",
+			"arc-green-low": "#28C81E",
+			"arc-gray-low": "#AAAAAA",
+			"arc-red-high": "#FF96DC",
+			"arc-blue-high": "#0CD4D4",
+			"arc-green-high": "#23FF6C",
+			"arc-gray-high": "#DCDCDC",
+			"arc-void": "#9178AA"
+		},
+		"conflict": {
+			"tapnote": "note_dark",
+			"holdnote": "note_hold_dark",
+			"holdnote-highlight": "note_hold_dark_hi",
+			"arctap": "tap_d",
+			"connection-line-color": "#AA64A0",
+			"arc-red-low": "#F0699B",
+			"arc-blue-low": "#19A0EB",
+			"arc-green-low": "#28C81E",
+			"arc-gray-low": "#AAAAAA",
+			"arc-red-high": "#FF96DC",
+			"arc-blue-high": "#0CD4D4",
+			"arc-green-high": "#23FF6C",
+			"arc-gray-high": "#DCDCDC",
+			"arc-void": "#9178AA"
+		},
+		"additional": [
+			{
+				"name": "colorblind",
+				"light": {
+					"arc-red-low": "#CCC400",
+					"arc-blue-low": "#288CBC",
+					"arc-red-high": "#FFF500",
+					"arc-blue-high": "#32AFEB"
+				},
+				"conflict": {
+					"arc-red-low": "#CCC400",
+					"arc-blue-low": "#288CBC",
+					"arc-red-high": "#FFF500",
+					"arc-blue-high": "#32AFEB"
+				}
+			},
+			{
+				"name": "tomato",
+				"light": {
+					"tapnote": "TapNoteTomato",
+					"holdnote": "HoldNoteTomato",
+					"arctap": "ArcTapTomato",
+					"holdnote-highlight": "HoldNoteTomatoHighlight",
+					"arc-red-low": "#CC4460",
+					"arc-blue-low": "#00CCA0",
+					"arc-red-high": "#FF5578",
+					"arc-blue-high": "#00FFC8",
+					"arc-void": "#C0699B"
+				},
+				"conflict": {
+					"tapnote": "TapNoteTomato",
+					"holdnote": "HoldNoteTomato",
+					"arctap": "ArcTapTomato",
+					"holdnote-highlight": "HoldNoteTomatoHighlight",
+					"arc-red-low": "#CC4460",
+					"arc-blue-low": "#00CCA0",
+					"arc-red-high": "#FF5578",
+					"arc-blue-high": "#00FFC8",
+					"arc-void": "#C0699B"
+				}
+			}
+		]
+	},
+	"theme": {
+		"default-name": "normal",
+		"light": {
+			"track": "TrackWhite",
+			"track-critical-line": "track_critical_line",
+			"combo-text-color": "#783C78",
+			"particle-note": "NoteLight",
+			"particle-arc-start-color": "#663366",
+			"particle-arc-end-color": "#6633CC"
+		},
+		"conflict": {
+			"track": "TrackDark",
+			"track-critical-line": "track_critical_line",
+			"combo-text-color": "#9664AF",
+			"particle-note": "NoteConflict",
+			"particle-arc-start-color": "#663366",
+			"particle-arc-end-color": "#6633CC"
+		},
+		"colorless": {
+			"track": "TrackLightColorless",
+			"track-critical-line": "track_critical_line",
+			"combo-text-color": "#552D73",
+			"particle-note": "NoteColorlessLight",
+			"particle-arc-start-color": "#663366",
+			"particle-arc-end-color": "#6633CC"
+		},
+		"lephon": {
+			"track": "TrackWhite",
+			"track-critical-line": "track_critical_line",
+			"combo-text-color": "#783C78",
+			"particle-note": "NoteLight",
+			"particle-arc-start-color": "#663366",
+			"particle-arc-end-color": "#6633CC"
+		},
+		"additional": [
+			{
+				"name": "dynamix",
+				"light": {
+					"track-critical-line": "track_critical_line_dynamix",
+					"combo-text-color": "#148C8C"
+				},
+				"conflict": {
+					"track": "TrackBlack",
+					"track-critical-line": "track_critical_line_dynamix",
+					"combo-text-color": "#148C8C"
+				}
+			},
+			{
+				"name": "mirai",
+				"light": {
+					"particle-arc-start-color": "#70A3E3",
+					"particle-arc-end-color": "#8CA3E3"
+				},
+				"conflict": {
+					"track": "TrackBlack",
+					"particle-arc-start-color": "#E38040",
+					"particle-arc-end-color": "#D9660D"
+				}
+			},
+			{
+				"name": "mirai-inpack",
+				"light": {
+					"particle-note": "NoteMiraiLight",
+					"particle-arc-start-color": "#70A3E3",
+					"particle-arc-end-color": "#8CA3E3"
+				},
+				"conflict": {
+					"track": "TrackBlack",
+					"particle-note": "NoteMiraiConflict",
+					"particle-arc-start-color": "#E38040",
+					"particle-arc-end-color": "#D9660D"
+				}
+			},
+			{
+				"name": "nijuusei",
+				"light": {
+					"particle-arc-start-color": "#70A3E3",
+					"particle-arc-end-color": "#8CA3E3"
+				},
+				"conflict": {
+					"track": "TrackDarkNijuusei",
+					"particle-arc-start-color": "#70A3E3",
+					"particle-arc-end-color": "#8CA3E3"
+				}
+			},
+			{
+				"name": "nijuusei-inpack",
+				"light": {
+					"particle-note": "NoteMiraiLight",
+					"particle-arc-start-color": "#70A3E3",
+					"particle-arc-end-color": "#8CA3E3"
+				},
+				"conflict": {
+					"track": "TrackDarkNijuusei",
+					"particle-note": "NoteMiraiLight",
+					"particle-arc-start-color": "#70A3E3",
+					"particle-arc-end-color": "#8CA3E3"
+				}
+			},
+			{
+				"name": "rei",
+				"light": {
+					"track": "TrackRei"
+				}
+			},
+			{
+				"name": "saikyostronger",
+				"conflict": {
+					"track": "TrackBlack"
+				}
+			},
+			{
+				"name": "tempestissimo",
+				"conflict": {
+					"track": "TrackTempestissimo"
+				}
+			}
+		]
+	},
+	"background": [
+		{
+			"name": "base_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "base_conflict"
+		},
+		{
+			"name": "base_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "base_light"
+		},
+		{
+			"name": "pragmatism",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "sheriruth",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "shiawase",
+			"side": "light",
+			"theme": "normal",
+			"diamond": {
+				"name": "shiawase_clear",
+				"blend-src": "OneMinusDstColor",
+				"blend-dst": "One"
+			}
+		},
+		{
+			"name": "nirvluce",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "single_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "single_conflict"
+		},
+		{
+			"name": "single_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "single_light"
+		},
+		{
+			"name": "dynamix_light",
+			"side": "light",
+			"theme": "dynamix",
+			"inverse": "dynamix_conflict"
+		},
+		{
+			"name": "dynamix_conflict",
+			"side": "conflict",
+			"theme": "dynamix",
+			"inverse": "dynamix_light"
+		},
+		{
+			"name": "aterlbus",
+			"side": "conflict",
+			"theme": "dynamix"
+		},
+		{
+			"name": "mirai_light",
+			"side": "light",
+			"theme": "mirai",
+			"inverse": "mirai_conflict"
+		},
+		{
+			"name": "mirai_conflict",
+			"side": "conflict",
+			"theme": "mirai",
+			"inverse": "mirai_light"
+		},
+		{
+			"name": "lethaeus",
+			"side": "conflict",
+			"theme": "mirai"
+		},
+		{
+			"name": "mirai_light-inpack",
+			"file": "mirai_light",
+			"side": "light",
+			"theme": "mirai-inpack",
+			"inverse": "mirai_conflict-inpack"
+		},
+		{
+			"name": "mirai_conflict-inpack",
+			"file": "mirai_conflict",
+			"side": "conflict",
+			"theme": "mirai-inpack",
+			"inverse": "mirai_light-inpack"
+		},
+		{
+			"name": "lethaeus-inpack",
+			"file": "lethaeus",
+			"side": "conflict",
+			"theme": "mirai-inpack"
+		},
+		{
+			"name": "auxesia",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "modelista",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "yugamu",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "rei"
+		},
+		{
+			"name": "axiumcrisis",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "grievouslady",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "lanota-light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "lanota-conflict"
+		},
+		{
+			"name": "lanota-conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "lanota-light"
+		},
+		{
+			"name": "quon",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "nijuusei-light-b",
+			"side": "light",
+			"theme": "nijuusei",
+			"inverse": "nijuusei-conflict-b"
+		},
+		{
+			"name": "nijuusei-conflict-b",
+			"side": "conflict",
+			"theme": "nijuusei",
+			"inverse": "nijuusei-light-b"
+		},
+		{
+			"name": "nijuusei-light-b-inpack",
+			"file": "nijuusei-light-b",
+			"side": "light",
+			"theme": "nijuusei-inpack",
+			"inverse": "nijuusei-conflict-b-inpack"
+		},
+		{
+			"name": "nijuusei-conflict-b-inpack",
+			"file": "nijuusei-conflict-b",
+			"side": "conflict",
+			"theme": "nijuusei-inpack",
+			"inverse": "nijuusei-light-b-inpack"
+		},
+		{
+			"name": "rei",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "yugamu"
+		},
+		{
+			"name": "etherstrike",
+			"side": "light",
+			"theme": "rei"
+		},
+		{
+			"name": "fractureray",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "alexandrite",
+			"side": "conflict",
+			"theme": "dynamix"
+		},
+		{
+			"name": "tonesphere-solarsphere",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "tonesphere-darksphere"
+		},
+		{
+			"name": "tonesphere-darksphere",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "tonesphere-solarsphere"
+		},
+		{
+			"name": "tiferet",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "gc_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "gc_conflict"
+		},
+		{
+			"name": "gc_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "gc_light"
+		},
+		{
+			"name": "gc_lance",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "gc_ouroboros",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "solitarydream",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "zettai",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "zettai_light"
+		},
+		{
+			"name": "cyaegha",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "chuni-garakuta",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "chuni-ikazuchi",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "chuni-worldvanquisher",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "prelude_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "prelude_conflict"
+		},
+		{
+			"name": "prelude_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "prelude_light"
+		},
+		{
+			"name": "ringedgenesis",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "omatsuri_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "omatsuri_conflict"
+		},
+		{
+			"name": "omatsuri_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "omatsuri_light"
+		},
+		{
+			"name": "shiawase2",
+			"side": "light",
+			"theme": "normal",
+			"diamond": {
+				"name": "shiawase2_clear",
+				"blend-src": "One",
+				"blend-dst": "OneMinusSrcAlpha",
+				"pos": [
+					-1.5,
+					482.5
+				],
+				"size": [
+					1286,
+					420
+				]
+			}
+		},
+		{
+			"name": "tanoc_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "tanoc_conflict"
+		},
+		{
+			"name": "tanoc_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "tanoc_light"
+		},
+		{
+			"name": "saikyostronger",
+			"side": "conflict",
+			"theme": "saikyostronger"
+		},
+		{
+			"name": "mirai_awakened",
+			"side": "conflict",
+			"theme": "mirai"
+		},
+		{
+			"name": "mirai_awakened-inpack",
+			"file": "mirai_awakened",
+			"side": "conflict",
+			"theme": "mirai-inpack"
+		},
+		{
+			"name": "vs_light",
+			"side": "light",
+			"theme": "normal",
+			"diamond": {
+				"name": "vs_light_clear",
+				"blend-src": "OneMinusDstColor",
+				"blend-dst": "One"
+			},
+			"inverse": "vs_conflict"
+		},
+		{
+			"name": "vs_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "vs_light"
+		},
+		{
+			"name": "tempestissimo",
+			"side": "conflict",
+			"theme": "tempestissimo"
+		},
+		{
+			"name": "arcahv",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "byd_light",
+			"side": "light",
+			"inverse": "byd_conflict"
+		},
+		{
+			"name": "byd_conflict",
+			"side": "conflict",
+			"inverse": "byd_light"
+		},
+		{
+			"name": "gc_buchigire",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "zettai_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "zettai"
+		},
+		{
+			"name": "alice_light",
+			"side": "light",
+			"theme": "normal",
+			"diamond": {
+				"name": "alice_light_clear",
+				"blend-src": "One",
+				"blend-dst": "One"
+			},
+			"inverse": "alice_conflict"
+		},
+		{
+			"name": "alice_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "alice_light"
+		},
+		{
+			"name": "felis",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "ongeki_light",
+			"side": "light",
+			"theme": "normal",
+			"diamond": {
+				"name": "ongeki_light_clear",
+				"blend-src": "One",
+				"blend-dst": "One"
+			},
+			"inverse": "ongeki_conflict"
+		},
+		{
+			"name": "ongeki_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "ongeki_light"
+		},
+		{
+			"name": "omegafour",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "maimai_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "maimai_conflict"
+		},
+		{
+			"name": "maimai_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "maimai_light"
+		},
+		{
+			"name": "maimai_boss",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "chunithmthird_conflict",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "gou",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "observer_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "observer_conflict"
+		},
+		{
+			"name": "observer_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "observer_light"
+		},
+		{
+			"name": "aegleseeker",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "aegleseeker_grey",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "wacca_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "wacca_conflict"
+		},
+		{
+			"name": "wacca_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "wacca_light"
+		},
+		{
+			"name": "wacca_boss",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "nijuusei2_light",
+			"side": "light",
+			"theme": "nijuusei-inpack",
+			"inverse": "nijuusei2_conflict"
+		},
+		{
+			"name": "nijuusei2_conflict",
+			"side": "conflict",
+			"theme": "nijuusei-inpack",
+			"inverse": "nijuusei2_light"
+		},
+		{
+			"name": "hime_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "hime_conflict"
+		},
+		{
+			"name": "hime_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "hime_light"
+		},
+		{
+			"name": "pragmatism3",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "musedash_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "musedash_conflict"
+		},
+		{
+			"name": "musedash_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "musedash_light"
+		},
+		{
+			"name": "single2_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "single2_conflict"
+		},
+		{
+			"name": "single2_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "single2_light"
+		},
+		{
+			"name": "finale_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "finale_conflict"
+		},
+		{
+			"name": "finale_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "finale_light"
+		},
+		{
+			"name": "pentiment",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "arcanaeden",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "testify",
+			"side": "colorless",
+			"theme": "normal"
+		},
+		{
+			"name": "epilogue",
+			"side": "colorless",
+			"theme": "normal"
+		},
+		{
+			"name": "apophenia",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "touhou_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "touhou_light"
+		},
+		{
+			"name": "temptation",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "meta_mysteria",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "chunithmnew_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "chunithmnew_conflict"
+		},
+		{
+			"name": "chunithmnew_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "chunithmnew_light"
+		},
+		{
+			"name": "spidersthread",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "touhou_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "touhou_conflict"
+		},
+		{
+			"name": "cytus_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "cytus_conflict"
+		},
+		{
+			"name": "cytus_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "cytus_light"
+		},
+		{
+			"name": "cytus_boss",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "magnolia",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "eden_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "eden_conflict"
+		},
+		{
+			"name": "eden_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "eden_light"
+		},
+		{
+			"name": "eden_boss",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "eden_append_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "eden_append_conflict"
+		},
+		{
+			"name": "eden_append_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "eden_append_light"
+		},
+		{
+			"name": "arghena",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "viciousheroism3",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "nihil",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "alterego",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "rotaeno_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "rotaeno_conflict"
+		},
+		{
+			"name": "rotaeno_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "rotaeno_light"
+		},
+		{
+			"name": "vulcanus",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "lephon",
+			"side": "lephon",
+			"theme": "normal"
+		},
+		{
+			"name": "lamentrain",
+			"side": "lephon",
+			"theme": "normal"
+		},
+		{
+			"name": "designant",
+			"side": "lephon",
+			"theme": "normal"
+		},
+		{
+			"name": "aethercrest",
+			"side": "light",
+			"theme": "normal"
+		},
+		{
+			"name": "undertale_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "undertale_conflict"
+		},
+		{
+			"name": "undertale_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "undertale_light"
+		},
+		{
+			"name": "megalovaniarmx",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "djmax_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "djmax_conflict"
+		},
+		{
+			"name": "djmax_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "djmax_light"
+		},
+		{
+			"name": "djmax_nightmare",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "azurlane_light",
+			"side": "light",
+			"theme": "nijuusei"
+		},
+		{
+			"name": "djmax_wagd",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "anima_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "anima_conflict"
+		},
+		{
+			"name": "anima_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "anima_light"
+		},
+		{
+			"name": "extradimensional",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "altergate",
+			"side": "conflict",
+			"theme": "normal"
+		},
+		{
+			"name": "eclipse_light",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "eclipse_conflict"
+		},
+		{
+			"name": "eclipse_conflict",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "eclipse_light"
+		},
+		{
+			"name": "macula_light_a",
+			"side": "light",
+			"theme": "normal",
+			"inverse": "macula_conflict_a"
+		},
+		{
+			"name": "macula_conflict_a",
+			"side": "conflict",
+			"theme": "normal",
+			"inverse": "macula_light_a"
+		},
+		{
+			"name": "xterfusion",
+			"side": "conflict",
+			"theme": "normal"
+		}
+	]
+}

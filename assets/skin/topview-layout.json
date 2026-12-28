@@ -1,0 +1,6 @@
+{
+  "track_border_pixels": {"left": 36, "right": 36},
+  "tap_lane_fraction": 0.9,
+  "hold_lane_fraction": 0.95,
+  "track_opacity": 1
+}
