@@ -17,7 +17,6 @@ class Config:
     chart: int
     version: int = 0
     speed: Fraction = Fraction(1)
-    a192: int = 0
     offset: int = 0
     offset_position: str = '0'
     volume: float = 0.7
@@ -26,6 +25,13 @@ class Config:
     source: str = 'auto'
     first_note_beat: Fraction = Fraction(0)
     first_note_beat_set: bool = False
+    show_multi: int = 0
+    show_flick: int = 0
+    render_workers: int = 0
+
+    @property
+    def ring_mask(self):
+        return int(bool(self.show_multi)) | (2 if self.show_flick and self.is_phi else 0)
 
     @property
     def is_phi(self):
@@ -64,32 +70,12 @@ class Config:
         return self.chart_dir / f'{self.chart}p.phi'
 
     @property
-    def rhythm_svg_path(self):
-        return self.chart_dir / f'rhythm_{self.chart}.svg'
-
-    @property
-    def default_svg_path(self):
-        return self.chart_dir / f'default_{self.chart}.svg'
-
-    @property
     def note_audio_path(self):
-        return self.chart_dir / f'note_{self.chart}.wav'
+        return self.chart_dir / f'note_{self.chart}.ogg'
 
     @property
     def video_path(self):
         return self.chart_dir / f'output_{self.chart}.mp4'
-
-    @property
-    def topview_path(self):
-        return self.chart_dir / f'topview_{self.chart}.mp4'
-
-    @property
-    def preview_path(self):
-        return self.chart_dir / f'preview_{self.chart}.mp4'
-
-    @property
-    def final_path(self):
-        return self.chart_dir / f'final_{self.chart}.mp4'
 
 
 def load_config(path):
@@ -103,12 +89,13 @@ def load_config(path):
     first_set = 'first_note_beat' in overrides
     values.pop('first_note_beat', None)
     values.update({key: str(value) for key, value in overrides.items()})
-    if not values.get('chart'):
-        raise ValueError(f'{path}: 缺少配置 chart')
-    converters = dict(chart=int, version=int, speed=Fraction, a192=int,
+    for key in ('folder', 'chart'):
+        if not values.get(key):
+            raise ValueError(f'{path}: 缺少配置 {key}')
+    converters = dict(chart=int, version=int, speed=Fraction, show_multi=int, show_flick=int, render_workers=int,
                       volume=float, longchart=int, width=int, source=str,
                       first_note_beat=Fraction)
-    converted = {'folder': values.get('folder', '')}
+    converted = {'folder': values['folder']}
     for key, convert in converters.items():
         if key in values:
             try:
@@ -119,6 +106,11 @@ def load_config(path):
     converted['offset'] = float(raw_offset) if ':' not in raw_offset else 0
     converted['offset_position'] = raw_offset
     config = Config(root=path.parent, first_note_beat_set=first_set, **converted)
+    if config.render_workers < 0:
+        raise ValueError('render_workers 必须为非负整数')
+    max_workers = os.cpu_count() or 1
+    if config.render_workers > max_workers:
+        config = replace(config, render_workers=max_workers)
     if config.chart not in (2, 3, 4):
         raise ValueError(f'{path}: chart 必须为 2、3 或 4')
     if config.source not in ('auto', 'arcaea', 'phi'):
@@ -148,16 +140,11 @@ def resolve_audio_offset(value, *, timing_path=None, text=None):
                 raise ValueError('请先建立 timing，再使用拍数音频偏移')
             text = timing_path.read_text(encoding='utf-8-sig')
         document = parse_timing_text(text)
-        clock = TimeMap(document.raw_events,{})
+        clock = TimeMap(document.raw_events)
         value = clock.milliseconds(clock.quarter(0)+Fraction(raw[1:]))
     else:
         value = Fraction(raw)
     return int(value) if value.denominator==1 else float(value)
-
-
-def save_config(path, changes):
-    """Preserve comments and unrelated options when the workbench selects a chart."""
-    write(Path(path).parent, changes)
 
 
 _write_lock = RLock()
@@ -194,21 +181,13 @@ def write(directory, values):
 @contextmanager
 def _config_file_lock(directory):
     """Serialize the read-modify-write across rendering processes."""
-    with (directory / '.config.lock').open('a+b') as stream:
-        stream.seek(0)
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(stream, fcntl.LOCK_EX)
-        try:
+    import portalocker
+    options = {'timeout': 10, 'check_interval': 0.05} if os.name == 'nt' else {'flags': portalocker.LOCK_EX}
+    try:
+        with portalocker.Lock(directory / '.config.lock', mode='a+b', **options):
             yield
-        finally:
-            if os.name == 'nt':
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(stream, fcntl.LOCK_UN)
+    except portalocker.LockException as exc:
+        raise OSError('无法锁定配置文件，请稍后重试') from exc
 
 
 def _write(directory, values):

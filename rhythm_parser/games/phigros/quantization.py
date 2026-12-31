@@ -386,17 +386,16 @@ def quantize_fallback(times,groups,grid):
     return result
 
 
-def _decode(times,fallback_grid=128,*,fixed_indices=(),force_search=False):
+def _decode_groups(times,fallback_grid=128,*,fixed_indices=(),force_search=False):
     times=list(map(F,times))
     if not times:
-        return [],[]
+        return []
     if any(b<=a for a,b in zip(times,times[1:])):
         raise ValueError('Onsets must increase')
     gaps=[b-a for a,b in zip(times,times[1:])]
     seeds=[i for i,gap in enumerate(gaps) if odd_gap(gap)]
     if not seeds and not force_search:
-        from rhythm_parser.chart.rhythm import convert_dotted
-        return [convert_dotted(str(F(128)/g)) for g in gaps]+['-'],[
+        return [
             dict(family='ordinary',start=0,end=len(gaps),first=times[0],last=times[-1],
                  ticks=tuple(gaps),max_error=F(0),local_score=description(tuple(gaps)))]
     strong_ordinary=[False]*len(gaps)
@@ -492,10 +491,12 @@ def _decode(times,fallback_grid=128,*,fixed_indices=(),force_search=False):
         node,group=node[2]
         groups.append(group)
     groups.reverse()
-    groups=quantize_fallback(times,groups,fallback_grid)
-    from rhythm_parser.chart.rhythm import convert_dotted
-    values=[convert_dotted(str(F(128)/tick)) for g in groups for tick in g['ticks']]+['-']
-    return values,groups
+    return quantize_fallback(times,groups,fallback_grid)
+
+
+def single_interval_tick(ticks):
+    """Return the decoder's fitted tick count for one isolated interval."""
+    return _decode_groups((F(0), F(ticks)), fallback_grid=128, force_search=False)[0]['ticks'][0]
 
 
 def grace_indices(times,kinds=None):
@@ -518,43 +519,6 @@ def main_indices_without_graces(times,kinds=None):
     return tuple(index for index in range(len(times)) if index not in graces), graces
 
 
-def analyze(times,kinds=None,*,fallback_grid=128,fixed_indices=(),force_search=False):
-    """Exclude exact tap-to-flick grace offsets from main-grid detection."""
-    if fallback_grid not in (128,96):
-        raise ValueError('fallback_grid must be 128 or 96')
-    times=list(map(F,times))
-    if len(times)<2:
-        return (['-'],[]) if times else ([],[])
-    if kinds is not None and len(kinds)!=len(times):
-        raise ValueError('Note-kind metadata must match the onsets')
-    graces=grace_indices(times,kinds)
-    if not graces:
-        return _decode(times,fallback_grid,fixed_indices=fixed_indices,force_search=force_search)
-    main_indices=[i for i in range(len(times)) if i not in graces]
-    main_positions={original:index for index,original in enumerate(main_indices)}
-    main_fixed={main_positions[index] for index in fixed_indices if index in main_positions}
-    values,groups=_decode([times[i] for i in main_indices],fallback_grid,
-                          fixed_indices=main_fixed,force_search=force_search)
-    from rhythm_parser.chart.rhythm import duration,convert_dotted
-    expanded=[]
-    for i,value in enumerate(values[:-1]):
-        first,last=main_indices[i:i+2]
-        total=duration(value)*32
-        offsets=[times[j]-times[first] for j in range(first,last)]+[total]
-        for j,(left,right) in enumerate(zip(offsets,offsets[1:]),first):
-            tick=right-left
-            if tick<=0 or (tick in EXACT_DURATIONS and tick!=times[j+1]-times[j]):
-                raise ValueError('Grace expansion would violate an exact duration')
-            expanded.append(('@' if j in graces else '')+convert_dotted(str(F(128)/tick)))
-    expanded.append('-')
-    for group in groups:
-        group['start']=main_indices[group['start']]
-        group['end']=main_indices[group['end']]
-        group['ticks']=tuple(duration(v)*32 for v in expanded[group['start']:group['end']])
-        group['graces']=sorted(j for j in graces if group['start']<=j<group['end'])
-    return expanded,groups
-
-
 def fit_native_region(times,kinds=None,*,fallback_grid=128):
     """Fit native onsets between actual half-beat anchors where needed."""
     times=list(map(F,times))
@@ -563,9 +527,12 @@ def fit_native_region(times,kinds=None,*,fallback_grid=128):
     if len(times)==1:
         exact=exact_mixed_position(times[0])
         return [times[0] if exact is None else exact],(False,)
-    main_indices,graces=main_indices_without_graces(times,kinds)
-    main_indices=list(main_indices)
+    graces=grace_indices(times,kinds)
+    main_indices=[i for i in range(len(times)) if i not in graces]
     main_times=[times[index] for index in main_indices]
+    # Fractional onsets stay native. Exact 32nd-grid positions need no snapping.
+    if all(t.denominator!=1 or t.numerator%4==0 for t in main_times):
+        return times,tuple(index in graces for index in range(len(times)))
     grace_fixed=set()
     for index in range(len(main_indices)-1):
         if main_indices[index+1]>main_indices[index]+1:
@@ -591,13 +558,11 @@ def fit_native_region(times,kinds=None,*,fallback_grid=128):
             if any(b<=a for a,b in zip(region,region[1:])):
                 region=source
         else:
-            values,groups=_decode(source,fallback_grid,fixed_indices=fixed_indices,
-                                  force_search=True)
-            from rhythm_parser.chart.rhythm import duration
-            first=groups[0]['first'] if groups else source[0]
-            region=[first]
-            for value in values[:-1]:
-                region.append(region[-1]+duration(value)*32)
+            groups=_decode_groups(source,fallback_grid,fixed_indices=fixed_indices,force_search=True)
+            region=[groups[0]['first'] if groups else source[0]]
+            for group in groups:
+                for tick in group['ticks']:
+                    region.append(region[-1]+tick)
             for index in fixed_indices:
                 region[index]=source[index]
             if any(b<=a for a,b in zip(region,region[1:])):

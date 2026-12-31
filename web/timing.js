@@ -137,13 +137,14 @@ async function validate(){
     state.events=data.events;$('note-start').value=data.note_start??'';$('offset').value=data.offset??'0';updateOriginControls();$('measure-start').value=data.measure_start??'';updateActions();state.selected=Math.min(state.selected,Math.max(0,state.events.length-1));
   }catch(error){if(selectionCurrent(snapshot)&&text===state.text)throw error;}
 }
-let timingSaveTimer=0,timingWrites=Promise.resolve(),timingWriteRevision=0;
+let timingSaveTimer=0,timingWrites=Promise.resolve(),timingWriteRevision=0,rhythmRewriteRevision=0;
 function scheduleTimingSave(){
   clearTimeout(timingSaveTimer);
   timingSaveTimer=setTimeout(()=>save(true).catch(error=>{if(state.dirty){$('dirty').textContent='未保存：'+error.message;}}),450);
 }
-function save(quiet=false){
+async function save(quiet=false,editsFlushed=false){
   clearTimeout(timingSaveTimer);
+  if(!editsFlushed&&activePreview?.flushEdits&&!await activePreview.flushEdits())throw new Error('音符修改尚未保存，请重试');
   const snapshot=selectionSnapshot(),text=state.text;
   const work=timingWrites.catch(()=>{}).then(()=>saveTiming(snapshot,text,quiet));
   timingWrites=work;return work;
@@ -155,6 +156,7 @@ async function saveTiming(snapshot,text,quiet){
   const data=await api('/api/timing',{folder:state.loadedFolder,chart:state.loadedChart,source:$('source').value,text});
   if(!selectionCurrent(snapshot))return;
   timingWriteRevision++;
+  if(data.rhythm_updates)rhythmRewriteRevision=timingWriteRevision;
   state.original=data.text??text;
   if(state.text===text){state.text=state.original;$('timing-text').value=state.text;}
   markDirty();
@@ -164,10 +166,11 @@ async function saveTiming(snapshot,text,quiet){
   if(data.timing_notice)toast(data.timing_notice);
 }
 async function flushTimingForNoteEdit(){
+  if(activePreview?.flushEdits&&!await activePreview.flushEdits())throw new Error('音符修改尚未保存，请重试');
   const previous=timingWriteRevision;
   while(true){
     await originUpdates;
-    if(state.text!==state.original){await save(false);continue;}
+    if(state.text!==state.original){await save(false,true);continue;}
     const waitingFor=timingWriteRevision;
     await timingWrites;
     await originUpdates;
@@ -206,7 +209,7 @@ for(const field of ['measure_start','note_start','offset']){
     await queueOriginChange(field,$(id).value.includes(':')?'ms':'beat');
   });
 }
-$('reload').onclick=()=>guard(loadTiming);$('save').onclick=()=>safe(save);
+$('reload').onclick=()=>guard(async()=>{await loadTiming();invalidatePreview();});$('save').onclick=()=>safe(save);
 $('timing-text').oninput=()=>{state.text=$('timing-text').value;markDirty();schedulePreview();};
 document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>safe(async()=>{
   if(button.dataset.tab==='visual'&&state.text.trim()){await validate();renderRows();}

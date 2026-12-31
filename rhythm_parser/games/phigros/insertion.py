@@ -1,45 +1,57 @@
 from fractions import Fraction
+from functools import lru_cache
 from bisect import bisect_left, bisect_right
 
-from rhythm_parser.chart.rhythm import convert_dotted, duration, normalize_value
-from rhythm_parser.games.phigros.analysis import build_fit_context, fit_visibility_change
+from rhythm_parser.chart.rhythm import convert_dotted, duration, normalize_value, preserve_markers, note_markers
+from rhythm_parser.games.phigros.analysis import build_fit_context, fit_visibility_change, timing_mapped_fit
 
 
-def build_context(config, document, notes, main_bpm, *, fallback_grid=128, entries=None,
-                  timeline=None, baseline_layout=None, timings=None, offset=0):
+def build_context(config, notes, main_bpm, *, entries, timeline, baseline_layout,
+                  fallback_grid=128, timings=None, offset=0):
     fit = build_fit_context(tuple(notes), main_bpm, fallback_grid=fallback_grid)
-    from rhythm_parser.games.phigros.analysis import timing_mapped_fit
     target_positions, target_values = timing_mapped_fit(fit, timings, offset)
     fit = {**fit, 'values': target_values, 'target_positions': target_positions,
            'timings': tuple(timings or ()), 'timing_offset': offset}
-    from rhythm_parser.chart.editing import layout
-    from rhythm_parser.chart.timing import TimingIndex
-    baseline_entries = tuple(entries or ())
-    timeline = timeline or TimingIndex(document.display_timings())
-    if baseline_layout is None:
-        baseline_layout = tuple(layout(config, document, list(baseline_entries), timeline)) if baseline_entries else ()
-    else:
-        baseline_layout = tuple(baseline_layout)
+    baseline_entries = tuple(entries)
+    baseline_layout = tuple(baseline_layout)
     manual_coordinates = _manual_intervals(baseline_entries, target_values, target_positions)
-    ids = {coord: entry['source_id'] for entry in baseline_entries
-           if (coord := _coordinate(entry)) is not None}
-    return {'config': config, 'document': document, 'timeline': timeline, 'fit': fit,
-            'baseline_layout': baseline_layout,
-            'all_source_times': tuple(float(coordinate*1875) for coordinate in sorted(fit['notes_by_coordinate'])),
-            'source_index': {entry.get('source_id'): index for index, entry in enumerate(baseline_entries)
-                             if entry.get('source_id')},
-            'entry_by_id': {entry.get('source_id'): entry for entry in baseline_entries
-                            if entry.get('source_id')},
-            'ids_by_coordinate': ids,
-            'layout_anchors': tuple(c for c in fit['fit'][0] if c in ids and c in target_positions),
+    # Build once per chart. Reject ambiguity only for the row being edited.
+    source_index, coordinate_index, duplicates = {}, {}, set()
+    for index, entry in enumerate(baseline_entries):
+        source_id = entry.get('source_id')
+        if not source_id:
+            continue
+        if source_id in source_index:
+            duplicates.add(source_id)
+        source_index[source_id] = index
+        coordinate = _coordinate(entry)
+        if coordinate is not None:
+            coordinate_index[coordinate] = index
+    return {'config': config, 'timeline': timeline, 'fit': fit,
+            'baseline_layout': baseline_layout, 'source_index': source_index,
+            'coordinate_index': coordinate_index, 'duplicates': duplicates,
             'source_times': tuple(float(entry['source_ms']) if entry.get('source_ms') is not None else float('inf')
                                   for entry in _entries_without_sentinel(baseline_entries)),
             'manual_coordinates': manual_coordinates}
 
 
 def _coordinate(entry):
-    source_id = entry.get('source_id') or ''
+    return _source_coordinate(entry.get('source_id') or '')
+
+
+@lru_cache(maxsize=8192)
+def _source_coordinate(source_id):
     return Fraction(source_id.removeprefix('phi:')) if source_id.startswith('phi:') else None
+
+
+def coordinate_group(fit, coordinate):
+    """All fitted notes at one native coordinate, in chart order."""
+    return fit['notes_by_coordinate'].get(coordinate, ())
+
+
+def is_drag_group(group):
+    """A coordinate whose every note is a drag renders as a hidden drag row."""
+    return bool(group) and all(note.kind == 'drag' for note in group)
 
 
 def _entries_without_sentinel(entries):
@@ -68,7 +80,6 @@ def _manual_intervals(entries, baseline_values, affected):
 
 
 def _formal_markers(value, previous):
-    from rhythm_parser.chart.rhythm import note_markers
     base, formal_grace, formal_dashed = note_markers(value)
     _, old_grace, old_dashed = note_markers(previous)
     grace = old_grace or formal_grace
@@ -151,7 +162,7 @@ def _local_fit(context, coordinate, visible):
         graces = tuple(changed_fit['graces'].get(value, native_graces.get(value, False))
                        for value in coordinates)
         local = {'main_bpm': fit['main_bpm'], 'fit': (coordinates, positions, graces)}
-        mapped, _ = timing_mapped_fit(local, fit['timings'], fit['timing_offset'])
+        mapped, _ = timing_mapped_fit(local, fit['timings'], fit['timing_offset'], local=True)
     mapped_updates = {key: pos for key, pos in mapped.items() if baseline_positions.get(key) != pos}
     changed_positions = _FitMap(baseline_positions, mapped_updates, changed_fit['removed'])
     changed_graces = _FitMap(native_graces, changed_fit['graces'], changed_fit['removed'])
@@ -174,13 +185,14 @@ def _local_fit(context, coordinate, visible):
 
 def plan_visibility_change(context, entries, coordinate, visible, *, preview_only=False):
     """Use the same fitted window for a candidate and the subsequent edit."""
-    from rhythm_parser.chart.editing import preserve_markers
     coordinate = Fraction(coordinate)
     target_source_id = f'phi:{coordinate}'
+    if target_source_id in context['duplicates']:
+        raise ValueError('该坐标存在多行同源音符，无法唯一确认显隐目标；请重新分析节奏后再编辑')
     changed_notes, affected, changed_positions, changed_graces, changed_values = _local_fit(
         context, coordinate, visible)
-    global_indices = {context['source_index'][context['ids_by_coordinate'][value]]
-                      for value in affected if value in context['ids_by_coordinate']}
+    indices = context['coordinate_index']
+    global_indices = {indices[value] for value in affected if value in indices}
     if not global_indices:
         global_indices = {context['source_index'][target_source_id]} if target_source_id in context['source_index'] else {0}
     window_start = max(0, min(global_indices)-1)
@@ -195,6 +207,7 @@ def plan_visibility_change(context, entries, coordinate, visible, *, preview_onl
                   'lead_update': None, 'candidate_beat': None, 'candidate_value': None}
     inserted_at = None
     removed_at = None
+    candidate_formal_left = candidate_formal_right = None
     changed_by_coordinate = [note for note in changed_notes if note.coordinate == coordinate]
 
     if visible and index is None:
@@ -234,11 +247,13 @@ def plan_visibility_change(context, entries, coordinate, visible, *, preview_onl
             formal_left = _formal_value(left_coordinate, coordinate, changed_positions, changed_graces)
             formal_right = _formal_value(coordinate, right_coordinate, changed_positions,
                                          changed_graces)
+            candidate_formal_left = duration(formal_left) if formal_left else None
+            candidate_formal_right = duration(formal_right) if formal_right else None
             old_total = duration(left_entry['value'])
             left_duration, right_duration = _split_manual(
                 old_total,
-                duration(formal_left) if formal_left else None,
-                duration(formal_right) if formal_right else None)
+                candidate_formal_left,
+                candidate_formal_right)
             left_entry['value'] = preserve_markers(normalize_value(str(Fraction(4, 1)/left_duration)),
                                            left_entry['value'])
             item['value'] = (('@' if formal_right and formal_right.startswith('@') else '')
@@ -292,7 +307,7 @@ def plan_visibility_change(context, entries, coordinate, visible, *, preview_onl
             first_beat = Fraction(str(baseline[1]))
         lead_update = first_beat - source_beat
 
-    lead_shift = lead_update-context['document'].rhythm_lead if lead_update is not None else Fraction(0)
+
     candidate_beat = candidate_value = None
     if visible:
         candidate_value = working[index]['value']
@@ -305,16 +320,17 @@ def plan_visibility_change(context, entries, coordinate, visible, *, preview_onl
             candidate_beat = Fraction(str(baseline[window_start])) + sum(
                 (duration(item['value']) for item in working[:index]), Fraction(0))
     if preview_only:
-        return {'candidate_beat': candidate_beat, 'candidate_value': candidate_value}
+        return {'candidate_beat': candidate_beat, 'candidate_value': candidate_value,
+                'formal_left_duration': candidate_formal_left,
+                'formal_right_duration': candidate_formal_right}
 
     removed = target_source_id if removed_at is not None else None
     inserted = dict(working[inserted_at]) if inserted_at is not None else None
-    layout_updates, candidate_layout_updates = _layout_updates(
-        context, visible_entries, removed, changed_positions.updates, lead_shift)
     updates = []
     for row, item in enumerate(visible_entries):
         key = item.get('source_id')
-        previous = context['entry_by_id'].get(key)
+        previous_index = context['source_index'].get(key)
+        previous = entries[previous_index] if previous_index is not None else None
         if previous is None or _coordinate(item) not in affected:
             continue
         if row+1 < len(visible_entries):
@@ -322,54 +338,19 @@ def plan_visibility_change(context, entries, coordinate, visible, *, preview_onl
         if item != previous:
             updates.append(item)
     return {'updates': tuple(updates), 'inserted': inserted, 'removed': removed,
-            'index': window_start + index, 'lead_update': lead_update,
-            'candidate_beat': candidate_beat, 'candidate_value': candidate_value,
-            'manual_intervals': manual, 'layout_updates': layout_updates,
-            'candidate_layout_updates': candidate_layout_updates}
+            'index': window_start + index, 'lead_update': lead_update}
 
 
-def _layout_updates(context, entries, removed, mapped_updates, lead_shift):
-    """Anchor existing notes in the saved layout, then project nearby hidden notes."""
-    baseline = context['baseline_layout']
-    if not baseline:
-        return {}, {}
-    source_index = context['source_index']
-    layout_updates = {}
-    beat = None
-    for entry in entries:
-        key = entry.get('source_id')
-        if key in source_index:
-            if beat is None:
-                beat = Fraction(str(baseline[source_index[key]])) + lead_shift
-            layout_updates[key] = float(beat)
-        if beat is not None:
-            beat += duration(entry['value'])
-
-    candidates = {}
-    ids = context['ids_by_coordinate']
-    positions = context['fit']['target_positions']
-    # Find the nearest mapped original note. Equal distances prefer the earlier one.
-    hidden = [coord for coord in mapped_updates if coord not in ids]
-    if hidden:
-        anchors = context['layout_anchors']
-        for coord in hidden:
-            i = bisect_left(anchors, coord)
-            neighbours = anchors[max(0, i-1):i+1]
-            if not neighbours:
-                continue
-            anchor = min(neighbours, key=lambda value: abs(value-coord))
-            origin = Fraction(str(baseline[source_index[ids[anchor]]]))
-            delta = (mapped_updates[coord]-positions[anchor])/32
-            candidates[f'phi:{coord}'] = float(origin + delta + lead_shift)
-    if removed in source_index:
-        candidates[removed] = float(baseline[source_index[removed]]) + float(lead_shift)
-    return layout_updates, candidates
-
-
-def apply_visibility_plan(entries, plan):
+def apply_visibility_plan(entries, plan, *, duplicates):
     """Apply the same insertion index used to compute the candidate position."""
     updates = {entry['source_id']: entry for entry in plan['updates']}
     removed = plan['removed']
+    # updates 按 source_id 回写、removed 按来源整行过滤：涉及来源若在基线中
+    # 有多行，字典会静默覆盖并让所有同源行共用同一条更新，歧义时拒绝整个计划。
+    affected = updates.keys() | ({removed} if removed is not None else set())
+    duplicated = affected & duplicates
+    if duplicated:
+        raise ValueError('存在多行同源音符，无法唯一回写显隐结果；请重新分析节奏后再编辑')
     result = [updates.get(entry.get('source_id'), entry) for entry in entries
               if not entry.get('sentinel') and (removed is None or entry.get('source_id') != removed)]
     if plan['inserted'] is not None:
@@ -424,5 +405,3 @@ def _apply_formal_runs(original, final, manual, affected, positions, values):
             formal = values.get(coordinate) if coordinate in affected else None
             if formal:
                 final[row]['value'] = _formal_markers(formal, final[row]['value'])
-
-

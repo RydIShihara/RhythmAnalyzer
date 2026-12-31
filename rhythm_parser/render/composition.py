@@ -5,7 +5,11 @@ import rhythm_parser.config as song_config
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 from urllib.parse import quote
+
+from rhythm_parser.render.segments import SEGMENT, RenderProcesses, join_parts, render_parts, worker_count
+from rhythm_parser.runtime import check_cancelled, should_generate
 
 
 def read_axes(directory, chart):
@@ -32,9 +36,12 @@ def source_first_note(root, directory, chart, source):
         from rhythm_parser.config import load_config, chart_config
         config = chart_config(load_config(root/'config.txt'), folder=directory.name, chart=chart, source=source)
         return float(read_phi(directory / f'{chart}p.phi', config.offset).notes[0].time_ms)/1000
-    from rhythm_parser.render.topview.renderer import read_aff
+    from rhythm_parser.render.topview.renderer import _parse_aff
     # Only timestamps are needed; do not require automatic base-BPM detection.
-    data = read_aff(directory / f'{chart}.aff', 120)
+    path = (directory / f'{chart}.aff').resolve()
+    stat = path.stat()
+    stamp = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
+    data = _parse_aff(str(path), stamp)
     return min(event['time'] for event in data['events']
                if event['kind'] != 'trace' and not data['groups'][event['group']]['noinput'])/1000
 
@@ -95,7 +102,7 @@ def preview_default_seconds(first, source):
     return first + (7 + 17 / FPS if source == 'arcaea' else 0)
 
 
-def remember_preview(root, directory, chart, source, info):
+def remember_preview(root, directory, chart, source):
     axes = read_axes(directory, chart)
     pair = axes.get('preview')
     if pair is None:
@@ -138,7 +145,6 @@ def metadata(root, directory, chart, source, topview_options=None, *, snapshots=
                 from rhythm_parser.chart.timing import chart_first_note_beat
                 from rhythm_parser.chart.timing import measure_origin
                 from rhythm_parser.config import load_config
-                from dataclasses import replace
                 from rhythm_parser.config import chart_config
                 config = chart_config(load_config(root/'config.txt'), folder=directory.name, chart=chart, source=source)
                 document = read_timing(directory/f'timing_{chart}.txt')
@@ -225,7 +231,7 @@ def control_expression(top, name, music_start, duration):
     return expression
 
 
-def encoding_command(data, timeline, directory, chart, path, output):
+def encoding_command(data, timeline, directory, chart, path, output, *, audio=True, threads=None):
     """Decode each input once; use affine sampling only inside camera transitions."""
     import re
     duration = timeline['duration']
@@ -239,24 +245,25 @@ def encoding_command(data, timeline, directory, chart, path, output):
         for instant in (item['time'], item['time']+item['duration']):
             cuts.add(max(0, min(frames, math.ceil((instant/1000-music_start)*FPS-1e-7))))
     cuts = sorted(cuts)
+    options = dict(audio=audio, threads=threads)
     if len(cuts) == 2:
         dynamic = any(item['duration'] > 0 and item['time']/1000 < music_start+duration
                       and (item['time']+item['duration'])/1000 > music_start for item in controls)
-        return _encoding_command(data, timeline, directory, chart, path, output, dynamic=dynamic)
-    command = _encoding_command(data, timeline, directory, chart, path, output, dynamic=bool(top))
+        return _encoding_command(data, timeline, directory, chart, path, output, dynamic=dynamic, **options)
+    command = _encoding_command(data, timeline, directory, chart, path, output, dynamic=bool(top), **options)
     graph_index = command.index('-filter_complex')+1
     count = len(cuts)-1
     filters = [f'[{index}:v]split={count}'+''.join(f'[input_{index}_{part}]' for part in range(count))
                for index in range(3 if top else 2)]
-    filters.append('[0:a]asetpts=PTS-STARTPTS[audio]')
+    if audio:
+        filters.append('[0:a]asetpts=PTS-STARTPTS[audio]')
     for part, (first, last) in enumerate(zip(cuts, cuts[1:])):
         local_start = music_start+first/FPS
         dynamic = any(item['duration'] > 0 and item['time']/1000 <= local_start+1e-8
                       and (item['time']+item['duration'])/1000 > local_start+1e-8 for item in controls)
         local = {**timeline, 'start': timeline['start']+first/FPS, 'duration': (last-first)/FPS}
-        piece = _encoding_command(data, local, directory, chart, path, output, dynamic=dynamic)
+        piece = _encoding_command(data, local, directory, chart, path, output, dynamic=dynamic, audio=False, threads=threads)
         graph = piece[piece.index('-filter_complex')+1]
-        graph = ';'.join(item for item in graph.split(';') if not item.startswith('[0:a]'))
         graph = re.sub(r'\[([^]]+)\]', lambda match: (
             f'[input_{match[1][0]}_{part}]trim=start_frame={first}:end_frame={last},'
             if match[1] in ('0:v', '1:v', '2:v') else f'[part_{part}_{match[1]}]'), graph)
@@ -267,7 +274,7 @@ def encoding_command(data, timeline, directory, chart, path, output):
     return command
 
 
-def _encoding_command(data, timeline, directory, chart, path, output, *, dynamic):
+def _encoding_command(data, timeline, directory, chart, path, output, *, dynamic, audio=True, threads=None):
     """Build the media-only composition graph; no chart rendering or file writes."""
     rhythm = data['media']['rhythm']
     strip_h = round(WIDTH * rhythm['height'] / rhythm['width'])
@@ -282,6 +289,8 @@ def _encoding_command(data, timeline, directory, chart, path, output, *, dynamic
     if data['topview']:
         inputs.append((directory / f'topview_{chart}.mp4', start+timeline['anchors']['topview']))
     for input_path, seek in inputs:
+        if threads is not None:
+            command += ['-threads', str(threads)]
         command += ['-ss', f'{max(0, seek):.12g}', '-t', f'{duration:.12g}', '-i', str(input_path)]
 
     def video_filters(info, size=None):
@@ -291,8 +300,9 @@ def _encoding_command(data, timeline, directory, chart, path, output, *, dynamic
         return ','.join(result)
 
     filters = [f'color=c={data["background"]}:s=1920x1080:r=60:d={duration:.12g}[base]',
-               f'[0:v]{video_filters(rhythm, (WIDTH, strip_h))}[strip]',
-               '[0:a]asetpts=PTS-STARTPTS[audio]']
+               f'[0:v]{video_filters(rhythm, (WIDTH, strip_h))}[strip]']
+    if audio:
+        filters.append('[0:a]asetpts=PTS-STARTPTS[audio]')
     available = '1920'
     base = 'base'
 
@@ -353,14 +363,33 @@ def _encoding_command(data, timeline, directory, chart, path, output, *, dynamic
                     f"[{base}][chart]overlay=x='{chart_x}':y='({strip_top}-overlay_h)/2':format=auto:eof_action=pass:repeatlast=0[chartbase]"]
     filters += [f'[chartbase][strip]overlay=x=0:y={strip_top}:eof_action=pass:repeatlast=0,'
                 f'drawbox=x=0:y={strip_bottom}:w=iw:h={HEIGHT-strip_bottom}:color=black:t=fill,format=yuv420p[out]']
-    command += ['-filter_complex_threads', str(max(1, min(8, (os.cpu_count() or 2)//2))), '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[audio]', '-t', str(duration),
-                '-r', '60', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'aac', '-b:a', '192k',
-                '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', str(output)]
+    filter_threads = threads or max(1, min(8, (os.cpu_count() or 2)//2))
+    command += ['-filter_complex_threads', str(filter_threads), '-filter_complex', ';'.join(filters), '-map', '[out]',
+                '-r', str(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18']
+    if threads is not None:
+        command += ['-threads:v', str(threads)]
+    if audio:
+        command += ['-map', '[audio]', '-t', str(duration), '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart']
+    else:
+        command += ['-an', '-frames:v', str(math.ceil(duration * FPS - 1e-7)),
+                    '-video_track_timescale', str(FPS * 1000)]
+    command += ['-progress', 'pipe:1', '-nostats', str(output)]
     return command
 
 
+def _encode_part(processes, command, frames, advance):
+    received = 0
+    with processes.start(command, stdout=subprocess.PIPE, text=True) as process:
+        for line in process.stdout:
+            if line.startswith('frame='):
+                current = int(line.split('=', 1)[1])
+                advance(current - received)
+                received = current
+        if process.wait() or received != frames:
+            raise RuntimeError(f'视频分段 {Path(command[-1]).name} 合成失败（{received}/{frames} 帧）')
+
+
 def render(config):
-    from rhythm_parser.runtime import should_generate
     payload = json.loads(os.environ.get('RHYTHM_COMPOSITION', '{}'))
     directory, chart = config.chart_dir, config.chart
     output = directory / f'final_{chart}.mp4'
@@ -373,26 +402,31 @@ def render(config):
         timeline = save_alignment(config.root, directory, chart, source, payload, data)['timeline']
     else:
         timeline = validated_alignment(data, payload)
-    temporary = output.with_suffix('.tmp.mp4')
-    duration = timeline['duration']
-    command = encoding_command(data, timeline, directory, chart, source_path(directory, chart), temporary)
-    try:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True,
-                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-        from rhythm_parser.runtime import report_progress
-        for line in process.stdout:
-            if line.startswith('out_time_us='):
-                try:
-                    current = min(duration, max(0, int(line.split('=', 1)[1])/1e6))
-                except ValueError:
-                    continue
-                report_progress(dict(current=current, total=duration))
-        if process.wait():
-            raise RuntimeError('最终视频合成失败，请查看 FFmpeg 日志')
-        temporary.replace(output)
-    finally:
-        if 'process' in locals() and process.poll() is None:
-            process.terminate()
-            process.wait()
-        temporary.unlink(missing_ok=True)
+    frames = math.ceil(timeline['duration'] * FPS - 1e-7)
+    starts = range(0, frames, SEGMENT)
+    cpus = os.cpu_count() or 1
+    workers = worker_count(cpus, len(starts), config.render_workers)
+    threads = min(8, max(1, cpus // workers))
+    path = source_path(directory, chart)
+    processes = RenderProcesses()
+    print(f'并行合成：{len(starts)} 段，每段最多 15 秒，{workers} 路并发', flush=True)
+    with TemporaryDirectory(prefix='.compose-', dir=directory) as temporary:
+        folder = Path(temporary).resolve()
+        parts = [folder / f'part-{index}.mp4' for index in range(len(starts))]
+        def jobs():
+            for start, part in zip(starts, parts):
+                count = min(SEGMENT, frames - start)
+                local = {**timeline, 'start': timeline['start'] + start / FPS, 'duration': count / FPS}
+                command = encoding_command(data, local, directory, chart, path, part, audio=False, threads=threads)
+                yield command, count
+
+        render_parts(processes, jobs(), _encode_part, workers=workers, frames=frames, label='合成视频')
+        seek = max(0, timeline['start'] + timeline['anchors']['rhythm'])
+        audio_input = ['-ss', f'{seek:.12g}', '-t', f"{timeline['duration']:.12g}",
+                       '-i', str(directory / f'output_{chart}.mp4')]
+        result = folder / 'joined.mp4'
+        join_parts(processes, parts, result, name=output.name, audio_input=audio_input,
+                   audio_filter='asetpts=PTS-STARTPTS')
+        check_cancelled()
+        result.replace(output)
     print(f'最终视频已保存：{output}', flush=True)

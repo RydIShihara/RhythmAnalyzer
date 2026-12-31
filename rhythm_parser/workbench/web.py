@@ -1,7 +1,8 @@
 from rhythm_parser.workbench.jobs import Jobs, settings, selection
-from rhythm_parser.files import resource_directory, atomic_write, chart_directory, file_transaction
+from rhythm_parser.files import resource_directory, chart_directory
 import importlib.util
 import base64
+import gzip
 from contextlib import ExitStack
 import json
 import mimetypes
@@ -12,51 +13,38 @@ import secrets
 import shutil
 import subprocess
 from tempfile import TemporaryFile
-from threading import Lock
+from threading import RLock
 import uuid
 from zipfile import BadZipFile
 from zlib import error as CompressionError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
-from rhythm_parser.config import load_config, save_config, chart_config, clean_song_title, song_title
+from rhythm_parser.config import load_config, chart_config, clean_song_title, song_title
 from rhythm_parser.chart.timing import (
-    parse_timing_text, read_timing, chart_first_note_beat, format_fraction, normalize_timing_text,
+    parse_timing_text, read_timing, chart_first_note_beat, format_fraction,
     measure_line_preview
 )
-from rhythm_parser.workbench.preview import build_preview
+from rhythm_parser.workbench.preview import live_preview, edited_preview, edit_inputs
 from rhythm_parser.workbench.chart_import import MAX_ARCHIVE, import_arc, import_phi, search_phi
+from rhythm_parser.workbench.timing_save import save_timing
 
 ROOT = Path(__file__).resolve().parents[2]
 from rhythm_parser.workbench.artifacts import modification_time, output_status, completed_steps
 
 
 STATIC = ROOT / 'web'
+FONT_ASSETS = {
+    'Exo-VariableFont_wght.ttf': 'font/ttf',
+    'Exo-Italic-VariableFont_wght.ttf': 'font/ttf',
+    'Edwin-BdIta.otf': 'font/otf',
+    'noto-sans-extracondensed.ttf': 'font/ttf',
+}
 
 
-def preview_value_signature(directory, chart, source, text):
-    from rhythm_parser.chart.rhythm import revision
-    from rhythm_parser.config import read
-    song = read(directory)
-    paths = [f'{chart}p.phi'] if source == 'phi' else [f'{chart}p.aff', f'{chart}.aff']
-    if text is None:
-        paths.append(f'timing_{chart}.txt')
-    stamps = []
-    for name in paths:
-        try:
-            stat = (directory / name).stat()
-            stamps.append((stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
-        except FileNotFoundError:
-            stamps.append(None)
-    timing_path = directory / f'timing_{chart}.txt'
-    timing_stamp = timing_path.stat().st_mtime_ns if timing_path.is_file() else None
-    return (revision(directory / f'rhythm_{chart}.txt'), tuple(stamps),
-            song.get(f'source_references_{chart}'), song.get(f'phi_fallback_{chart}', '128'),
-            normalize_timing_text(text), timing_stamp)
-
-
-def phi_timing_rhythm_plan(config, old_document, document):
-    from rhythm_parser.workbench.preview import phi_timing_rhythm_plan as plan
-    return plan(config, old_document, document)
+def artifact_names(chart):
+    return (f'note_{chart}.ogg', f'output_{chart}.mp4', f'topview_{chart}.mp4',
+            f'final_{chart}.mp4', f'preview_{chart}.mp4', f'rhythm_{chart}.txt',
+            f'{chart}p.phi', 'cover_4_3.png', 'cover_16_9.png')
 
 
 def event_data(document):
@@ -64,6 +52,22 @@ def event_data(document):
                  denominator=str(e.note_value), speed=str(e.speed),
                  rules={key: [str(v) for v in values] for key, values in e.line_rules.items()})
             for e in (document.raw_events or document.events)]
+
+
+def chart_source(values, default='arcaea'):
+    source = values.get('source', default)
+    if source not in ('arcaea', 'phi'):
+        raise ValueError('未知谱面类型')
+    return source
+
+
+def timing_document_fields(document):
+    if document is None:
+        return {'events': [], 'measure_start': None, 'note_start': None, 'offset': '0'}
+    return {'events': event_data(document),
+            'measure_start': document.measure_start_position,
+            'note_start': document.note_start_position,
+            'offset': document.offset_position}
 
 
 class Workbench(ThreadingHTTPServer):
@@ -78,9 +82,9 @@ class Workbench(ThreadingHTTPServer):
 
     def __init__(self, address, root=ROOT):
         self.root = root
-        (self.root / 'charts').mkdir(parents=True, exist_ok=True)
         self._jobs = {}
-        self._jobs_lock = Lock()
+        self._jobs_lock = RLock()
+        self._moving_folders = set()
         self.token = secrets.token_urlsafe(32)
         super().__init__(address, Handler)
 
@@ -102,27 +106,56 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send_bytes(self, content, mime, status=200):
+    def send_bytes(self, content, mime, status=200, *, compressed=False, cache_control='no-store'):
         self.send_response(status)
+        if compressed:
+            self.send_header('Content-Encoding', 'gzip')
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(content)))
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cache-Control', cache_control)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.end_headers()
         self.wfile.write(content)
 
     def send_json(self, data, status=200):
-        self.send_bytes(json.dumps(data, ensure_ascii=False).encode('utf-8'), 'application/json; charset=utf-8', status)
+        content = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        compressed = len(content) > 32768 and 'gzip' in self.headers.get('Accept-Encoding', '')
+        if compressed:
+            content = gzip.compress(content, compresslevel=1)
+        self.send_bytes(content, 'application/json; charset=utf-8', status, compressed=compressed)
 
     def valid_host(self):
         return self.headers.get('Host') in (f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}')
+
+    def query_params(self):
+        return {key: values[0] for key, values in parse_qs(urlparse(self.path).query).items()}
+
+    @staticmethod
+    def _chart_summary(directory, config, *, detail):
+        variants = []
+        for chart in (2, 3, 4):
+            if any((directory / f'{chart}{suffix}').exists() for suffix in ('.aff', '.json')) or (directory / f'timing_{chart}.txt').exists():
+                variants.append(chart)
+        variants = variants or [2, 3, 4]
+        sources = {str(n): ('phi' if (directory / f'{n}.json').exists() else 'arcaea') for n in variants}
+        stat = directory.stat(follow_symlinks=False)
+        item = {'folder': directory.name, 'charts': variants, 'modified': modification_time(directory),
+                'identity': f'{stat.st_dev}:{stat.st_ino}', 'modified_ns': str(stat.st_mtime_ns),
+                'sources': sources}
+        if detail:
+            completed = {str(n): completed_steps(directory, n, sources[str(n)], config=config) for n in variants}
+            item['completed_steps'] = completed
+            item['default_chart'] = max(variants, key=lambda n: (len(completed[str(n)]), n))
+        elif len(variants) == 1:
+            item['default_chart'] = variants[0]
+        return item
 
     def do_GET(self):
         if not self.valid_host():
             self.send_json({'error': 'Invalid local host'}, 403)
             return
         parsed = urlparse(self.path)
-        query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        query = self.query_params()
         try:
             if parsed.path == '/api/import/phi':
                 self.send_json(search_phi(query.get('q', '')[:160]))
@@ -130,26 +163,34 @@ class Handler(BaseHTTPRequestHandler):
                 config = load_config(self.server.root / 'config.txt')
                 charts = []
                 chart_root = self.server.root / 'charts'
+                summary = query.get('summary') == '1' and 'folder' not in query
                 directories = ([chart_directory(self.server.root, query['folder'])] if 'folder' in query else
                                sorted(chart_root.iterdir(), key=lambda path: (modification_time(path), path.name), reverse=True))
                 for directory in directories:
                     if not directory.is_dir() or directory.resolve().parent != (self.server.root / 'charts').resolve():
                         continue
-                    variants = []
-                    for chart in (2, 3, 4):
-                        if any((directory / f'{chart}{suffix}').exists() for suffix in ('.aff', '.json')) or (directory / f'timing_{chart}.txt').exists():
-                            variants.append(chart)
-                    variants = variants or [2, 3, 4]
-                    sources = {str(n): ('phi' if (directory / f'{n}.json').exists() else 'arcaea') for n in variants}
-                    completed = {str(n): completed_steps(directory, n, sources[str(n)], config=config) for n in variants}
-                    charts.append({'folder': directory.name, 'charts': variants, 'modified': modification_time(directory),
-                                   'sources': sources, 'completed_steps': completed,
-                                   'default_chart': max(variants, key=lambda n: (len(completed[str(n)]), n))})
-                self.send_json(dict(token=self.server.token, charts=charts,
+                    charts.append(self._chart_summary(directory, config, detail=not summary))
+                cpu_count = os.cpu_count() or 1
+                self.send_json(dict(token=self.server.token, charts=charts, cpu_count=cpu_count,
+                    auto_render_workers=max(1, round(cpu_count * 0.75)),
                     config={key: (config.offset_position if key=='offset' else str(getattr(config, key)) if key == 'first_note_beat' else getattr(config, key))
-                            for key in ('folder', 'chart', 'source', 'offset', 'volume', 'version', 'longchart', 'a192', 'first_note_beat')},
-                    dependencies={name: importlib.util.find_spec(name) is not None for name in ('svgwrite', 'pydub', 'tqdm', 'PIL', 'cairosvg', 'numpy')},
+                            for key in ('folder', 'chart', 'source', 'offset', 'volume', 'version', 'longchart', 'first_note_beat', 'show_multi', 'show_flick', 'render_workers')},
+                    dependencies={**{name: importlib.util.find_spec(name) is not None for name in
+                                  ('pydub', 'tqdm', 'PIL', 'numpy', 'portalocker')},
+                                  'Node.js': shutil.which('node') is not None,
+                                  '@napi-rs/canvas': (self.server.root / 'node_modules/@napi-rs/canvas').is_dir()},
                     ffmpeg=shutil.which('ffmpeg') is not None))
+            elif parsed.path == '/api/archives':
+                config = load_config(self.server.root / 'config.txt')
+                archive_path = self.server.root / 'completed'
+                root = archive_path.resolve()
+                if root != self.server.root.resolve() / 'completed':
+                    raise ValueError('归档文件夹路径无效')
+                items = ([self._chart_summary(path, config, detail=False)
+                          for path in sorted(root.iterdir(), key=lambda path: (modification_time(path), path.name), reverse=True)
+                          if path.is_dir() and not path.is_symlink() and path.resolve().parent == root]
+                         if root.is_dir() else [])
+                self.send_json({'charts': items})
             elif parsed.path == '/api/job':
                 directory, chart = selection(self.server.root, query)
                 cursor = int(query['log_cursor']) if 'log_cursor' in query else None
@@ -167,9 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == '/api/cover':
                 from rhythm_parser.render.cover import metadata
                 directory, chart = selection(self.server.root, query)
-                source = query.get('source', 'arcaea')
-                if source not in ('arcaea', 'phi'):
-                    raise ValueError('未知谱面类型')
+                source = chart_source(query)
                 self.send_json(metadata(self.server.root, directory, chart, source))
             elif parsed.path == '/cover-background':
                 from rhythm_parser.render.cover import LOCAL_BACKGROUND, background_path
@@ -178,16 +217,16 @@ class Handler(BaseHTTPRequestHandler):
                 path = background_path(self.server.root, name, directory)
                 self.send_bytes(path.read_bytes(), mimetypes.guess_type(path.name)[0] or 'image/png')
             elif parsed.path == '/api/topview':
-                from rhythm_parser.render.topview.renderer import scene, scene_options, scene_version, skins
+                from rhythm_parser.render.topview.renderer import scene, scene_options, scene_version
                 directory, chart = selection(self.server.root, query)
-                opts = scene_options(self.server.root, directory, chart, query)
+                opts = scene_options(directory, chart, query)
                 version = scene_version(self.server.root, directory, chart, opts)
                 if query.get('version') == version:
                     self.send_json({'version': version})
                 else:
                     data = scene(self.server.root, directory, chart, query, resolved_options=opts)
                     data['material']['urls'] = {key: f'{url}&v={version}' for key, url in data['material']['urls'].items()}
-                    self.send_json({**data, 'version': version, 'skins': skins(self.server.root)})
+                    self.send_json({**data, 'version': version})
             elif parsed.path == '/api/topview-skins':
                 from rhythm_parser.render.topview.renderer import skins
                 self.send_json(skins(self.server.root))
@@ -206,62 +245,42 @@ class Handler(BaseHTTPRequestHandler):
                     parse_error = str(error)
                 config = load_config(self.server.root / 'config.txt')
                 first = chart_first_note_beat(config, document)
-                self.send_json(dict(text=text, events=event_data(document) if document else [],
-                                    first_note_beat=format_fraction(first), measure_start=document.measure_start_position if document else None, note_start=document.note_start_position if document else None, offset=document.offset_position if document else '0', error=parse_error))
-            elif parsed.path == '/api/phi-dashed':
-                from rhythm_parser.chart.editing import hydrate
-                directory, chart = selection(self.server.root, query)
-                kind = query.get('source', 'phi')
-                if kind not in ('phi', 'arcaea'):
-                    raise ValueError('未知谱面类型')
-                config = chart_config(load_config(self.server.root/'config.txt'), folder=directory.name, chart=chart, source=kind)
-                if not config.rhythm_path.exists() or not config.timing_path.exists():
-                    self.send_json({'candidates': [], 'selected': []})
-                    return
-                entries, available = hydrate(config, read_timing(config.timing_path))
-                self.send_json({'candidates': available, 'selected': [entry['source_id'] for entry in entries
-                                if entry.get('source_id') and entry.get('visible', True)]})
+                self.send_json(dict(text=text, first_note_beat=format_fraction(first),
+                                    error=parse_error, **timing_document_fields(document)))
             elif parsed.path == '/api/composition':
                 from rhythm_parser.render.composition import metadata
                 directory, chart = selection(self.server.root, query)
-                source = query.get('source', 'arcaea')
-                if source not in ('arcaea', 'phi'):
-                    raise ValueError('未知谱面类型')
+                source = chart_source(query)
                 self.send_json(metadata(self.server.root, directory, chart, source,
                                         {key: query[key] for key in ('side', 'skin', 'view_beats') if key in query}))
             elif parsed.path == '/api/completed-steps':
                 directory, chart = selection(self.server.root, query)
-                source = query.get('source', 'arcaea')
-                if source not in ('arcaea', 'phi'):
-                    raise ValueError('未知谱面类型')
+                source = chart_source(query)
                 steps, files = output_status(directory, chart, source)
                 self.send_json({'steps': steps, 'files': files} if query.get('detail') == '1'
                                else [step for step, status in steps.items() if status == 'current'])
             elif parsed.path == '/api/artifacts':
                 directory, chart = selection(self.server.root, query)
-                names = [f'rhythm_{chart}.svg', f'default_{chart}.svg', f'note_{chart}.wav',
-                         f'output_{chart}.mp4', f'topview_{chart}.mp4', f'final_{chart}.mp4', f'preview_{chart}.mp4', f'rhythm_{chart}.txt',
-                         f'{chart}p.phi', 'cover_4_3.png', 'cover_16_9.png']
-                self.send_json([dict(name=name, size=(directory / name).stat().st_size,
-                    url=f'/artifact?folder={quote(directory.name)}&chart={chart}&name={quote(name)}')
-                    for name in names if (directory / name).is_file()])
+                names = artifact_names(chart)
+                items = []
+                for name in names:
+                    path = directory / name
+                    if not path.is_file() or path.is_symlink():
+                        continue
+                    stat = path.stat(follow_symlinks=False)
+                    items.append(dict(name=name, size=stat.st_size, modified=str(stat.st_mtime_ns),
+                                      identity=f'{stat.st_dev}:{stat.st_ino}',
+                                      url=f'/artifact?folder={quote(directory.name)}&chart={chart}&name={quote(name)}'))
+                self.send_json(items)
             elif parsed.path == '/artifact':
                 directory, chart = selection(self.server.root, query)
                 name = query.get('name', '')
-                if name not in (f'rhythm_{chart}.svg', f'default_{chart}.svg', f'note_{chart}.wav', f'output_{chart}.mp4', f'topview_{chart}.mp4', f'final_{chart}.mp4', f'preview_{chart}.mp4', f'rhythm_{chart}.txt', 'base.ogg', 'base.mp3', 'base.wav',
-                                f'{chart}p.phi', 'base.jpg', 'base.png', 'base.jpeg', 'cover-jacket.png', 'cover_4_3.png', 'cover_16_9.png'):
+                if name not in artifact_names(chart) and name not in (
+                        'base.ogg', 'base.mp3', 'base.wav', 'base.jpg', 'base.png', 'base.jpeg', 'cover-jacket.png'):
                     raise ValueError('无效的输出文件')
                 path = (directory / name).resolve()
                 if path.parent != directory:
                     raise ValueError('无效路径')
-                if query.get('tiles') == '1' and name.endswith('.svg'):
-                    from rhythm_parser.render.svg import svg_tiles
-                    import xml.etree.ElementTree as ET
-                    svg_text = path.read_text(encoding='utf-8')
-                    root = ET.fromstring(svg_text)
-                    width = float(root.get('width', '0').removesuffix('px'))
-                    self.send_json({'svg': svg_text} if width <= 8192 else {'tiles': svg_tiles(root)})
-                    return
                 # Stream video/audio rather than loading entire output into RAM.
                 size = path.stat().st_size
                 start, end = 0, size - 1
@@ -310,8 +329,26 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({'error': 'Not found'}, 404)
                     return
                 self.send_bytes(path.read_bytes(), mimetypes.guess_type(name)[0] or 'application/octet-stream')
+            elif parsed.path == '/note-glyphs.json':
+                path = resource_directory(self.server.root) / 'note-glyphs.json'
+                self.send_bytes(path.read_bytes(), 'application/json',
+                                cache_control='private, max-age=31536000, immutable')
+            elif re.fullmatch(r'/frame/(?:frame_[0-9]{2}|actual_bpm)\.png', parsed.path):
+                path = resource_directory(self.server.root) / 'frame' / Path(parsed.path).name
+                self.send_bytes(path.read_bytes(), 'image/png', cache_control='private, max-age=3600')
+            elif parsed.path.startswith('/font/'):
+                name = parsed.path.removeprefix('/font/')
+                mime = FONT_ASSETS.get(name)
+                if not mime:
+                    self.send_json({'error': 'Not found'}, 404)
+                    return
+                path = ROOT / 'assets' / 'fonts' / name
+                if not path.is_file():
+                    self.send_json({'error': 'Not found'}, 404)
+                    return
+                self.send_bytes(path.read_bytes(), mime)
             else:
-                name = {'/': 'index.html', **{'/'+name: name for name in ('app.js','jobs.js','preview.js','ui.js','timing.js','topview.js','player.js','composition.js','cover.js','import.js','style.css')}}.get(parsed.path)
+                name = {'/': 'index.html', **{'/'+name: name for name in ('app.js','jobs.js','preview.js','ui.js','timing.js','topview.js','note-edit.js','strip.js','player.js','composition.js','cover.js','import.js','style.css')}}.get(parsed.path)
                 if not name:
                     self.send_json({'error': 'Not found'}, 404)
                     return
@@ -320,6 +357,114 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except (ValueError, OSError) as error:
             self.send_json({'error': str(error)}, 400)
+
+    def _edit_notes(self, payload):
+        from rhythm_parser.chart.editing import edit_note, save_note_rows
+        if 'grace' in payload or (self.path == '/api/note-index' and any(key in payload for key in ('value', 'move', 'solid'))):
+            raise ValueError('普通音符编辑请使用 note-save')
+        directory, chart = selection(self.server.root, payload)
+        job = self.server.chart_job(directory, chart)
+        with job.lock:
+            if job.state['status'] == 'running':
+                raise ValueError('请先等待任务完成，再编辑音符')
+            source = chart_source(payload, 'phi')
+            config = chart_config(load_config(self.server.root / 'config.txt'),
+                                  folder=directory.name, chart=chart, source=source)
+            if self.path == '/api/note-save':
+                return {'ok': True, **save_note_rows(config, payload)}
+            if self.path == '/api/note-display':
+                from rhythm_parser.workbench.note_display import save as save_display
+                items = payload.get('items', [])
+                if not isinstance(items, list):
+                    raise ValueError('音符显示设置格式无效')
+                return save_display(config, items)
+            changes = dict(payload)
+            saved = edit_inputs(job, config, payload) if 'preview_id' in payload else None
+            options = dict(settings(payload, self.server.root), source=source) if saved is not None else None
+            result = edit_note(config, changes, candidate=self.path == '/api/note-state', saved=saved) or {}
+            if saved:
+                try:
+                    result['preview'] = edited_preview(self.server.root, directory, chart, options,
+                                                       payload, job, saved, result)
+                except Exception as error:
+                    result['refresh_error'] = str(error)
+            return {'ok': True, **result}
+
+    def _move_archive(self, payload):
+        action = payload.get('action')
+        if action not in ('archive', 'restore', 'delete'):
+            raise ValueError('归档操作无效')
+        folder = payload.get('folder')
+        target_name = payload.get('target_folder') or folder
+        if any(not isinstance(name, str) or not name or name in ('.', '..')
+               or '/' in name or '\\' in name or ':' in name for name in (folder, target_name)):
+            raise ValueError('文件夹名称无效')
+        charts_root = (self.server.root / 'charts').resolve()
+        completed_root = (self.server.root / 'completed').resolve()
+        if action == 'delete':
+            directory = completed_root / folder
+            if (completed_root != self.server.root.resolve() / 'completed'
+                    or directory.resolve() != directory or not directory.is_dir() or directory.is_symlink()):
+                raise ValueError('归档谱面文件夹不存在或为链接')
+            with self.server._jobs_lock:
+                folder_key = os.path.normcase(str(directory))
+                if folder_key in self.server._moving_folders:
+                    raise ValueError('谱面正在移动，请稍后再试')
+                self.server._moving_folders.add(folder_key)
+                try:
+                    matching = [(key, job) for key, job in self.server._jobs.items() if key[0] == folder_key]
+                    with ExitStack() as locks:
+                        for _, job in matching:
+                            locks.enter_context(job.lock)
+                        if any(job.state['status'] == 'running' or job.active_uploads for _, job in matching):
+                            raise ValueError('该谱面正在执行任务或导入文件，暂时无法删除')
+                        try:
+                            stat = directory.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            raise ValueError('归档谱面已变化，请刷新列表后重新确认删除') from None
+                        identity = f'{stat.st_dev}:{stat.st_ino}'
+                        if (payload.get('identity') != identity
+                                or payload.get('modified_ns') != str(stat.st_mtime_ns)):
+                            raise ValueError('归档谱面已变化，请刷新列表后重新确认删除')
+                        shutil.rmtree(directory)
+                finally:
+                    self.server._moving_folders.remove(folder_key)
+            return {'ok': True}
+        if action == 'archive' and not (self.server.root / 'completed').exists():
+            (self.server.root / 'completed').mkdir()
+            completed_root = (self.server.root / 'completed').resolve()
+        if completed_root != self.server.root.resolve() / 'completed':
+            raise ValueError('归档文件夹路径无效')
+        source_root, destination_root = ((charts_root, completed_root) if action == 'archive'
+                                         else (completed_root, charts_root))
+        source = (source_root / folder).resolve()
+        destination = (destination_root / target_name).resolve()
+        if source.parent != source_root or not source.is_dir():
+            raise ValueError('谱面文件夹不存在')
+        if destination.parent != destination_root:
+            raise ValueError('目标文件夹名称无效')
+        if destination.exists():
+            raise ValueError('目标位置已有同名文件夹，请改名后移动')
+        folder_key = os.path.normcase(str(source))
+        with self.server._jobs_lock:
+            if folder_key in self.server._moving_folders:
+                raise ValueError('谱面正在移动，请稍后再试')
+            self.server._moving_folders.add(folder_key)
+            try:
+                matching = [(key, job) for key, job in self.server._jobs.items() if key[0] == folder_key]
+                with ExitStack() as locks:
+                    for _, job in matching:
+                        locks.enter_context(job.lock)
+                    if any(job.state['status'] == 'running' or job.active_uploads for _, job in matching):
+                        raise ValueError('该谱面正在执行任务或导入文件，暂时无法移动')
+                    if destination.exists():
+                        raise ValueError('目标位置已有同名文件夹，请改名后移动')
+                    shutil.move(str(source), str(destination))
+            finally:
+                self.server._moving_folders.remove(folder_key)
+        config = load_config(self.server.root / 'config.txt')
+        return {'ok': True, 'folder': destination.name,
+                'summary': self._chart_summary(destination, config, detail=False)}
 
     def do_POST(self):
         if not self.valid_host():
@@ -355,11 +500,9 @@ class Handler(BaseHTTPRequestHandler):
                 from rhythm_parser.render.media import probe
                 from rhythm_parser.render.composition import install_preview
                 from rhythm_parser.render.composition import remember_preview
-                query = {key: values[0] for key, values in parse_qs(urlparse(self.path).query).items()}
+                query = self.query_params()
                 directory, chart = selection(self.server.root, query)
-                source = query.get('source', 'arcaea')
-                if source not in ('arcaea', 'phi'):
-                    raise ValueError('未知谱面类型')
+                source = chart_source(query)
                 suffix = Path(query.get('name', '')).suffix.lower()
                 if suffix not in ('.mp4', '.mov', '.webm', '.mkv') or not 0 < length <= 20 * 1024**3:
                     raise ValueError('请选择有效的视频文件（MP4、MOV、WebM、MKV）')
@@ -384,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
                         if job.state['status'] == 'running':
                             raise ValueError('请等待当前任务完成再替换谱面预览')
                         info = install_preview(temporary, path, suffix, info)
-                        anchor = remember_preview(self.server.root, directory, chart, source, info)
+                        anchor = remember_preview(self.server.root, directory, chart, source)
                 finally:
                     try:
                         temporary.unlink(missing_ok=True)
@@ -404,19 +547,62 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.path == '/api/run':
                 directory, chart = selection(self.server.root, payload)
-                job = self.server.chart_job(directory, chart)
-                with job.lock:
-                    if job.active_uploads:
-                        raise ValueError('请等待视频导入或转换完成后再启动任务')
-                    job.start(payload)
+                with self.server._jobs_lock:
+                    if not directory.is_dir() or directory.resolve().parent != (self.server.root / 'charts').resolve():
+                        raise ValueError('谱面已归档或移动，请刷新谱面库')
+                    if os.path.normcase(str(directory.resolve())) in self.server._moving_folders:
+                        raise ValueError('谱面正在归档或恢复，请稍后再试')
+                    job = self.server.chart_job(directory, chart)
+                    with job.lock:
+                        if job.active_uploads:
+                            raise ValueError('请等待视频导入或转换完成后再启动任务')
+                        job.start(payload)
+            elif self.path == '/api/render-workers':
+                from rhythm_parser.config import write
+                value = payload.get('value')
+                if type(value) is not int or not 0 <= value <= (os.cpu_count() or 1):
+                    raise ValueError('渲染并行数必须为 0 到 CPU 核数的整数')
+                write(self.server.root, {'render_workers': value})
+            elif self.path == '/api/ring-setting':
+                from rhythm_parser.config import write
+                key, value = payload.get('key'), payload.get('value')
+                if key not in ('show_multi', 'show_flick') or value not in (0, 1):
+                    raise ValueError('无效的外圈显示设置')
+                write(self.server.root, {key: int(value)})
+            elif self.path == '/api/artifacts/open-folder':
+                directory, _ = selection(self.server.root, payload)
+                os.startfile(str(directory))
+            elif self.path == '/api/artifacts/delete':
+                directory, chart = selection(self.server.root, payload)
+                name = payload.get('name')
+                if name not in artifact_names(chart):
+                    raise ValueError('请选择列表中的输出文件')
+                with self.server._jobs_lock, ExitStack() as locks:
+                    for (folder, _), job in self.server._jobs.items():
+                        if folder == os.path.normcase(str(directory)):
+                            locks.enter_context(job.lock)
+                            if job.state['status'] == 'running' or job.active_uploads:
+                                raise ValueError('请等待当前谱面任务或导入完成后再删除')
+                    path = directory / name
+                    try:
+                        stat = path.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        raise ValueError('输出文件已变化，请刷新列表后重新确认删除') from None
+                    if (path.is_symlink() or not path.is_file()
+                            or payload.get('identity') != f'{stat.st_dev}:{stat.st_ino}'
+                            or payload.get('modified') != str(stat.st_mtime_ns)
+                            or payload.get('size') != stat.st_size):
+                        raise ValueError('输出文件已变化，请刷新列表后重新确认删除')
+                    path.unlink()
+            elif self.path == '/api/archive':
+                self.send_json(self._move_archive(payload))
+                return
             elif self.path == '/api/composition-normalize':
                 from rhythm_parser.render.composition import source_path
                 from rhythm_parser.render.composition import install_preview
                 from rhythm_parser.render.composition import remember_preview
                 directory, chart = selection(self.server.root, payload)
-                source = payload.get('source', 'arcaea')
-                if source not in ('arcaea', 'phi'):
-                    raise ValueError('未知谱面类型')
+                source = chart_source(payload)
                 job = self.server.chart_job(directory, chart)
                 with job.lock:
                     if job.state['status'] == 'running' or job.active_uploads:
@@ -425,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     path = source_path(directory, chart)
                     info = install_preview(path, path, '.mp4')
-                    anchor = remember_preview(self.server.root, directory, chart, source, info)
+                    anchor = remember_preview(self.server.root, directory, chart, source)
                 finally:
                     with job.lock:
                         job.active_uploads -= 1
@@ -531,9 +717,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/composition-axis':
                 from rhythm_parser.render.composition import save_alignment
                 directory, chart = selection(self.server.root, payload)
-                source = payload.get('source', 'arcaea')
-                if source not in ('arcaea', 'phi'):
-                    raise ValueError('未知谱面类型')
+                source = chart_source(payload)
                 job = self.server.chart_job(directory, chart)
                 with job.lock:
                     if job.state['status'] == 'running':
@@ -544,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/validate':
                 document = parse_timing_text(payload['text'])
                 first = chart_first_note_beat(load_config(self.server.root / 'config.txt'), document)
-                self.send_json({'events': event_data(document), 'measure_start': document.measure_start_position, 'note_start': document.note_start_position, 'offset': document.offset_position, 'first_note_beat': format_fraction(first)})
+                self.send_json({**timing_document_fields(document), 'first_note_beat': format_fraction(first)})
                 return
             elif self.path == '/api/measure-start':
                 from rhythm_parser.chart.timing import change_measure_start
@@ -553,10 +737,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = (convert_measure_start(payload['text'],payload['target'],field=field) if payload.get('target')
                           else change_measure_start(payload['text'], payload.get('value'),field=field))
                 document = parse_timing_text(result['text'])
-                result['events'] = event_data(document)
-                result['measure_start'] = document.measure_start_position
-                result['note_start'] = document.note_start_position
-                result['offset'] = document.offset_position
+                result.update(timing_document_fields(document))
                 self.send_json(result)
                 return
             elif self.path == '/api/timing-position':
@@ -575,29 +756,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/live-preview':
                 directory, chart = selection(self.server.root, payload)
                 options = settings(payload, self.server.root)
-                source = payload.get('source', 'arcaea')
-                if source not in ('arcaea', 'phi'):
-                    raise ValueError('未知谱面类型')
-                options['source'] = source
+                options['source'] = chart_source(payload)
                 job = self.server.chart_job(directory, chart)
-                values_only = bool(payload.get('values_only'))
-                text = payload.get('text')
-                with job.lock:
-                    if job.state['status'] == 'running':
-                        raise ValueError('当前谱面正在处理，完成后可继续预览')
-                    if values_only:
-                        signature = preview_value_signature(directory, chart, source, text)
-                    result = build_preview(self.server.root, directory, chart, options, text,
-                                           interactive_notes=bool(payload.get('interactive_notes')),
-                                           defer_values=bool(payload.get('defer_values')),
-                                           values_only=values_only, snapshot_only=values_only,
-                                           reuse_background=bool(payload.get('reuse_background')))
-                if values_only:
-                    result = result.calculate()
-                    with job.lock:
-                        if (job.state['status'] == 'running'
-                                or signature != preview_value_signature(directory, chart, source, text)):
-                            result = {'revision': None}
+                result = live_preview(self.server.root, directory, chart, options, payload, job)
                 self.send_json(result)
                 return
             elif self.path == '/api/cancel':
@@ -608,102 +769,16 @@ class Handler(BaseHTTPRequestHandler):
                 job = self.server.chart_job(directory, chart)
                 self.send_json({'accepted': job.answer_overwrite(payload.get('id'), payload.get('choice'))})
                 return
-            elif self.path == '/api/config':
-                directory, chart = selection(self.server.root, payload)
-                changes = {'folder': directory.name, 'chart': chart}
-                if 'source' in payload:
-                    if payload['source'] not in ('arcaea', 'phi'):
-                        raise ValueError('未知谱面类型')
-                    changes['source'] = payload['source']
-                if 'volume' in payload:
-                    changes.update({key: value for key, value in settings(payload, self.server.root).items()
-                                    if key not in ('first_note_beat','offset')})
-                save_config(self.server.root / 'config.txt', changes)
             elif self.path == '/api/timing':
                 directory, chart = selection(self.server.root, payload)
                 job = self.server.chart_job(directory, chart)
                 with job.lock:
-                    if job.state['status'] == 'running':
-                        raise ValueError('请先等待任务完成，再保存 timing')
-                    path = directory / f'timing_{chart}.txt'
-                    try:
-                        old_document = read_timing(path) if path.is_file() else None
-                    except ValueError:
-                        old_document = None
-                    text = normalize_timing_text(payload['text'])
-                    document = parse_timing_text(text, path)
-                    from rhythm_parser.chart.timing import canonical_note_start
-                    text = canonical_note_start(document)
-                    document = parse_timing_text(text, path)
-                    source = payload.get('source', 'arcaea')
-                    rhythm_path = directory / f'rhythm_{chart}.txt'
-                    updates = 0
-                    preserved = 0
-                    unknown = 0
-                    timing_notice = ''
-                    from dataclasses import replace
-                    config = replace(load_config(self.server.root / 'config.txt'),
-                                     folder=directory.name, chart=chart, source=source,
-                                     offset=document.offset, offset_position=document.offset_position)
-                    entries = None
-                    mapping_record_only = False
-                    if source == 'phi' and old_document is None and rhythm_path.is_file():
-                        timing_notice = 'Timing 已保存，旧 Timing 无法可靠解析，节奏未自动改写。可手动重新分析。'
-                    if (source == 'phi' and old_document is not None and rhythm_path.is_file()
-                            and config.phi_path.is_file()):
-                        try:
-                            entries, updates, preserved, unchanged, unknown = phi_timing_rhythm_plan(
-                                config, old_document, document)
-                            if not updates and entries is not None:
-                                if unknown:
-                                    timing_notice = (f'Timing 已保存，保留 {preserved} 个手动间隔，'
-                                                     f'{unknown} 个来源无法确认。可手动重新分析。')
-                                elif preserved:
-                                    timing_notice = (f'Timing 已保存，保留 {preserved} 个手动间隔，'
-                                                     '其余来源已确认并记录新 Timing 映射。')
-                                else:
-                                    timing_notice = 'Timing 已保存，自动时值在新 Timing 下保持不变。'
-                                mapping_record_only = not unknown
-                            elif preserved or unknown:
-                                timing_notice = (f'Timing 已保存，自动更新 {updates} 个间隔，'
-                                                 f'保留 {preserved} 个手动间隔，{unknown} 个来源无法确认。')
-                        except (ValueError, TypeError, KeyError, OSError):
-                            entries, updates, preserved = None, 0, 0
-                            timing_notice = 'Timing 已保存，但现有节奏来源无法可靠匹配，未自动改写。可手动重新分析。'
-                    value = chart_first_note_beat(load_config(self.server.root / 'config.txt'), document)
-                    paths = [path]
-                    if entries is not None and (updates or mapping_record_only):
-                        paths.extend((rhythm_path, directory / 'config.txt'))
-                    with file_transaction(paths):
-                        atomic_write(path, text)
-                        if entries is not None and updates:
-                            from rhythm_parser.chart.rhythm import save_entries
-                            save_entries(rhythm_path, entries)
-                        if entries is not None and (updates or mapping_record_only):
-                            from rhythm_parser.chart.editing import remember_sources
-                            remember_sources(config, entries, record_timing=not unknown)
-                    self.send_json({'ok': True, 'text': text, 'first_note_beat': format_fraction(value),
-                                    'rhythm_updates': updates, 'rhythm_preserved': preserved,
-                                    'timing_notice': timing_notice})
-                    return
-            elif self.path in ('/api/note-index', '/api/note-state', '/api/note-value', '/api/note-solidify'):
-                from rhythm_parser.chart.editing import edit_note
-                directory, chart = selection(self.server.root, payload)
-                job = self.server.chart_job(directory, chart)
-                with job.lock:
-                    if job.state['status'] == 'running':
-                        raise ValueError('请先等待任务完成，再编辑音符')
-                    source = payload.get('source', 'phi')
-                    if source not in ('phi', 'arcaea'):
-                        raise ValueError('未知谱面类型')
-                    config = chart_config(load_config(self.server.root / 'config.txt'),
-                                     folder=directory.name, chart=chart, source=source)
-                    changes = dict(payload)
-                    if self.path == '/api/note-solidify':
-                        changes.update(selected=True, solid=True)
-                    result = edit_note(config, changes, candidate=self.path != '/api/note-index')
-                    self.send_json({'ok': True, **(result or {})})
-                    return
+                    self.send_json(save_timing(self.server.root, directory, chart, payload, job))
+                return
+            elif self.path in ('/api/note-index', '/api/note-state', '/api/note-save', '/api/note-display'):
+                result = self._edit_notes(payload)
+                self.send_json(result)
+                return
             else:
                 raise ValueError('未知操作')
             self.send_json({'ok': True})

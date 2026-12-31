@@ -75,9 +75,10 @@ def _export(config, sounds, hits):
     base = AudioSegment.from_file(_base_path(config)) + 20 * math.log10(config.volume)
     audio = mix_hits(base, sounds, hits)
     output = config.note_audio_path
-    temporary = output.with_suffix('.wav.tmp')
+    temporary = output.with_suffix('.tmp.ogg')
     try:
-        audio.export(temporary, format='wav')
+        with temporary.open('w+b') as stream:
+            audio.export(stream, format='ogg', codec='libvorbis', parameters=['-q:a', '6'])
         temporary.replace(output)
     finally:
         if temporary.exists():

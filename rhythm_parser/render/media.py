@@ -10,6 +10,9 @@ from pathlib import Path
 WIDTH, HEIGHT, FPS = 1920, 1080, 60
 PREROLL = 3
 RHYTHM_HEIGHT = 192
+# Direct renderer version, shared by video.py and the artifacts state query.
+# Version 6 uses the shared CairoSVG palette and Pillow text runs.
+RENDERER_VERSION = 9
 
 
 def audio_duration(path):

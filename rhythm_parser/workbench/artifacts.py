@@ -1,6 +1,6 @@
 import json
+from dataclasses import replace
 from functools import lru_cache
-import xml.etree.ElementTree as ET
 
 
 def modification_time(path):
@@ -11,13 +11,13 @@ def modification_time(path):
 def mapped_edit(directory, chart, source, processed_time, rhythm_time, config_time, original_time):
     """A visibility edit can legitimately write the processed chart after rhythm."""
     from rhythm_parser.config import Config, read
-    from rhythm_parser.chart.editing import source_signature
+    from rhythm_parser.chart.editing import matches_source
     from rhythm_parser.chart.rhythm import revision
     config = Config(directory.parent.parent, directory.name, chart, source=source)
     try:
         record = json.loads(read(directory).get(f'source_references_{chart}', '{}'))
         return (record.get('rhythm') == revision(config.rhythm_path)
-                and record.get('source') == source_signature(config))
+                and matches_source(config, record))
     except (ValueError, TypeError, OSError):
         return False
 
@@ -35,30 +35,32 @@ def phi_timing_changed(directory, chart):
         return True
 
 
-@lru_cache(maxsize=256)
-def _svg_layout_attributes(path, stamp):
-    try:
-        with open(path, 'rb') as source:
-            data = source.read(16384)
-        start = data.find(b'<svg')
-        end = data.find(b'>', start)
-        if start < 0 or end < 0:
-            return None
-        root = ET.fromstring(data[start:end+1].removesuffix(b'>') + b'/>' )
-        return (root.get('data-rhythm-layout-version'), root.get('data-render-version'),
-                root.get('data-a192'), root.get('data-audio-source-signature'))
-    except (OSError, ET.ParseError):
-        return None
+def rhythm_render_changed(directory, chart, config, audio_signature, source=None):
+    """Videos rendered before the direct renderer carry no record and are stale.
 
-
-def svg_layout_changed(path, version, a192, audio_signature):
+    The per-chart rhythm_render_<chart> record replaces the old SVG root
+    attributes (renderer layout version, render version, audio source
+    signature). It is compared by value, never by config.txt timestamps, and a
+    missing or unreadable record only makes the existing video regenerable.
+    """
+    from rhythm_parser.config import read
+    from rhythm_parser.render.media import RENDERER_VERSION
     try:
-        stat = path.stat()
-        stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-    except OSError:
+        record = json.loads(read(directory).get(f'rhythm_render_{chart}', '{}'))
+    except (ValueError, TypeError, OSError):
         return True
-    attrs = _svg_layout_attributes(str(path), stamp)
-    return attrs != ('3', str(int(version)), str(int(a192)), audio_signature)
+    if not isinstance(record, dict):
+        return True
+    # RENDERER_VERSION lives in the lightweight media module (no PIL, numpy
+    # or strip imports), so the state query never loads the heavy video
+    # module while staying in sync with video.py.
+    from rhythm_parser.workbench.note_display import signature as display_signature
+    if source is not None:
+        config = replace(config, folder=directory.name, chart=chart, source=source)
+    return (record.get('renderer') != RENDERER_VERSION
+            or record.get('version') != int(config.version)
+            or record.get('audio') != audio_signature
+            or record.get('display') != display_signature(config))
 
 
 def output_status(directory, chart, source, config=None):
@@ -96,7 +98,7 @@ def output_status(directory, chart, source, config=None):
         (source != 'phi' and timestamp(timing) is None) or (
         changed and not mapped_edit(directory, chart, source, stamp, rhythm_stamp,
                                     timestamp('config.txt'), timestamp(original))))
-    audio = f'note_{chart}.wav'
+    audio = f'note_{chart}.ogg'
     audio_status = check(audio, (music, processed, timing))
     if config is None:
         from rhythm_parser.config import load_config
@@ -105,14 +107,9 @@ def output_status(directory, chart, source, config=None):
     from rhythm_parser.render.media import audio_source_signature
     audio_paths = (directory / audio, *(directory / ('base.'+ext) for ext in ('ogg','mp3','wav')))
     current_audio_signature = audio_source_signature(audio_paths)
-    svg_files = (f'rhythm_{chart}.svg', f'default_{chart}.svg')
-    svg_inputs = (rhythm, timing, *music_inputs, *((audio,) if timestamp(audio) is not None else ()))
-    svg = [check(name, svg_inputs,
-                 stale=analyzed == 'stale' or svg_layout_changed(
-                     directory/name, config.version, config.a192, current_audio_signature))
-           for name in svg_files]
-    video = [check(f'output_{chart}.mp4', (*svg_files, timing, audio),
-                   stale=analyzed == 'stale')]
+    video = [check(f'output_{chart}.mp4', (rhythm, timing, audio, *music_inputs),
+                   stale=analyzed == 'stale'
+                   or rhythm_render_changed(directory, chart, config, current_audio_signature, source))]
     compose_inputs = [f'output_{chart}.mp4', f'preview_{chart}.mp4']
     if source == 'arcaea':
         topview = f'topview_{chart}.mp4'
@@ -125,7 +122,7 @@ def output_status(directory, chart, source, config=None):
     def group(states):
         return 'missing' if 'missing' in states else 'stale' if 'stale' in states else 'current'
 
-    steps = dict(prepare=original_status, analyze=analyzed, svg=group(svg), video=group(video),
+    steps = dict(prepare=original_status, analyze=analyzed, video=group(video),
                  compose=composed, cover=group(cover))
     if source == 'phi':
         steps['audio'] = audio_status

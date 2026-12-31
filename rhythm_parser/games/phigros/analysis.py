@@ -60,17 +60,23 @@ def _tick_at_axis(source_ms, starts, rates, prefixes):
     return prefixes[index] + (source_ms - starts[index]) * rates[index]
 
 
-def timing_mapped_fit(context, timings=None, offset=0):
+def timing_mapped_fit(context, timings=None, offset=0, *, local=False):
     """Return target-axis positions and values while retaining the native fit."""
     coordinates, positions, graces = context['fit']
     segments = _timing_segments(timings)
-    return _timing_mapped_fit_cached(tuple(coordinates), tuple(positions), tuple(graces),
-                                     Fraction(context['main_bpm']), segments,
-                                     Fraction(str(offset)))
+    # Candidate windows must not evict full charts from the mapping cache.
+    mapper = _map_fit if local else _timing_mapped_fit_cached
+    return mapper(tuple(coordinates), tuple(positions), tuple(graces),
+                  Fraction(context['main_bpm']), segments, Fraction(str(offset)))
 
 
-@lru_cache(maxsize=16)
-def _timing_mapped_fit_cached(coordinates, positions, graces, main_bpm, segments, offset):
+def _map_fit(coordinates, positions, graces, main_bpm, segments, offset):
+    # At the native tempo the entire mapping is a translation.
+    if len(segments) == 1 and segments[0][1] == main_bpm:
+        if offset:
+            shift = offset * main_bpm * 32 / 60000
+            positions = tuple(position - shift for position in positions)
+        segments = ()
     axes = _timing_axes(segments) if segments else None
     native_mapped_positions = (tuple(_tick_at_axis(position * 1875 / main_bpm - offset, *axes)
                                      for position in positions) if axes else tuple(positions))
@@ -132,45 +138,37 @@ def _timing_mapped_fit_cached(coordinates, positions, graces, main_bpm, segments
             if any(right <= left for left, right in zip(target_positions, target_positions[1:])):
                 target_positions = native_mapped_positions
     values = {}
-    from rhythm_parser.chart.rhythm import convert_dotted
     for index, (left, right) in enumerate(zip(target_positions, target_positions[1:])):
-        value = convert_dotted(str(Fraction(128, 1) / (right-left)))
+        value = _interval_value(right-left)
         if graces[index]:
             value = '@' + value
         values[coordinates[index]] = value
     return dict(zip(coordinates, target_positions)), values
 
 
-def analyze_times(time_list, kinds=None, *, fallback_grid=128):
-    from rhythm_parser.games.phigros.quantization import analyze
-    return analyze(time_list, kinds, fallback_grid=fallback_grid)[0]
+@lru_cache(maxsize=512)
+def _interval_value(ticks):
+    from rhythm_parser.chart.rhythm import convert_dotted
+    return convert_dotted(str(Fraction(128) / ticks))
 
 
-def analyze_segment(segment_times):
-    return analyze_times(segment_times)[:-1]
+_timing_mapped_fit_cached = lru_cache(maxsize=16)(_map_fit)
 
 
-def fit_bpm_positions(notes, main_bpm, *, fallback_grid=128, include_hidden=False):
-    context = build_fit_context(notes, main_bpm, fallback_grid=fallback_grid,
-                                include_hidden=include_hidden)
-    coordinates, positions, graces = context['fit']
-    return list(coordinates), list(positions), list(graces)
+def _choose_proposal(options, coordinate, main_bpm):
+    for bpm, position, grace in options:
+        if bpm == main_bpm:
+            return position, grace
+    raw = coordinate * main_bpm
+    return min(options, key=lambda item: (abs(item[1]-raw), item[0]))[1:]
 
 
 def _merge_proposals(proposals, main_bpm):
     coordinates = sorted(proposals)
-    raw_positions = [coordinate * main_bpm for coordinate in coordinates]
     fitted_positions = []
     grace_flags = []
     for coordinate in coordinates:
-        options = proposals[coordinate]
-        main_options = [option for option in options if option[0] == main_bpm]
-        if main_options:
-            _, position, is_grace = main_options[0]
-        else:
-            raw_position = coordinate * main_bpm
-            _, position, is_grace = min(options,
-                                        key=lambda item: (abs(item[1]-raw_position), item[0]))
+        position, is_grace = _choose_proposal(proposals[coordinate], coordinate, main_bpm)
         fitted_positions.append(position)
         grace_flags.append(is_grace)
     restored = set()
@@ -182,7 +180,7 @@ def _merge_proposals(proposals, main_bpm):
         for index in conflicts:
             restored.update((index, index+1))
         for index in restored:
-            fitted_positions[index] = raw_positions[index]
+            fitted_positions[index] = coordinates[index] * main_bpm
     return coordinates, fitted_positions, grace_flags
 
 
@@ -205,14 +203,7 @@ def _merge_proposal_delta(proposal_updates, context, changed_coordinates):
         return proposal_updates.get(coordinate, context['proposals'].get(coordinate))
 
     def choose(coordinate):
-        options = options_for(coordinate)
-        main_options = [option for option in options if option[0] == context['main_bpm']]
-        if main_options:
-            _, position, grace = main_options[0]
-        else:
-            raw = coordinate * context['main_bpm']
-            _, position, grace = min(options, key=lambda item: (abs(item[1]-raw), item[0]))
-        return position, grace
+        return _choose_proposal(options_for(coordinate), coordinate, context['main_bpm'])
 
     restored = set()
     while True:
@@ -272,29 +263,24 @@ def build_fit_context(notes, main_bpm, *, fallback_grid=128, include_hidden=Fals
 
 @lru_cache(maxsize=8)
 def _build_fit_context_cached(notes, main_bpm, fallback_grid):
-    from rhythm_parser.games.phigros.quantization import fit_native_region, main_indices_without_graces
+    from rhythm_parser.games.phigros.quantization import fit_native_region
     groups = {}
     for note in notes:
         time_kinds = groups.setdefault(note.bpm, {})
         time_kinds.setdefault(note.time, set()).add(note.kind)
     proposals = {}
-    native = {}
     ordered = {}
     anchors = {}
-    main_indices_by_bpm = {}
     for bpm, time_kinds in groups.items():
         times = sorted(time_kinds)
         ordered[bpm] = tuple(times)
         fitted, graces = fit_native_region(times, [time_kinds[time] for time in times],
                                               fallback_grid=fallback_grid)
-        main_indices, _ = main_indices_without_graces(times, [time_kinds[time] for time in times])
-        main_indices_by_bpm[bpm] = tuple(main_indices)
-        anchors[bpm] = tuple(times[index] for index in main_indices
-                             if times[index].denominator == 1 and times[index].numerator % 16 == 0)
-        native[bpm] = {time: (position, grace)
-                       for time, position, grace in zip(times, fitted, graces)}
+        anchors[bpm] = tuple(time for time, grace in zip(times, graces)
+                             if not grace and time.denominator == 1 and time.numerator % 16 == 0)
         for time, position, grace in zip(times, fitted, graces):
-            proposals.setdefault(time / bpm, []).append((bpm, position * main_bpm / bpm, grace))
+            mapped = position if bpm == main_bpm else position * main_bpm / bpm
+            proposals.setdefault(time / bpm, []).append((bpm, mapped, grace))
     coordinates, positions, graces = _merge_proposals(proposals, main_bpm) if proposals else ([], [], [])
     baseline_coordinates = tuple(coordinates)
     baseline_positions = tuple(positions)
@@ -302,22 +288,12 @@ def _build_fit_context_cached(notes, main_bpm, fallback_grid):
     notes_by_coordinate = {}
     for note in notes:
         notes_by_coordinate.setdefault(note.coordinate, []).append(note)
-    value_map = {}
-    if coordinates:
-        from rhythm_parser.chart.rhythm import convert_dotted
-        for index, (left, right) in enumerate(zip(positions, positions[1:])):
-            value = convert_dotted(str(Fraction(128)/(right-left)))
-            if graces[index]:
-                value = '@' + value
-            value_map[coordinates[index]] = value
-    return {'notes': notes, 'participants': notes, 'notes_by_coordinate': notes_by_coordinate,
+    return {'notes': notes, 'notes_by_coordinate': notes_by_coordinate,
             'main_bpm': main_bpm, 'fallback_grid': fallback_grid,
-            'groups': groups, 'native': native,
+            'groups': groups,
             'ordered': ordered, 'anchors': anchors,
-            'main_indices': main_indices_by_bpm,
             'proposals': {coordinate: tuple(options) for coordinate, options in proposals.items()},
             'fit': (baseline_coordinates, baseline_positions, baseline_graces),
-            'values': value_map,
             'fit_maps': (dict(zip(baseline_coordinates, baseline_positions)),
                          dict(zip(baseline_coordinates, baseline_graces)))}
 

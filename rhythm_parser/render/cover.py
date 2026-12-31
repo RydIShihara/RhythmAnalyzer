@@ -1,5 +1,6 @@
 import base64
 from io import BytesIO
+from itertools import groupby
 import json
 import math
 import os
@@ -236,11 +237,59 @@ def fit_text(root, text, name, size, width):
     return face
 
 
+def fit_title(root, text, *, phi, size, width):
+    primary_name = 'Exo-VariableFont_wght.ttf' if phi else 'Kazesawa-Regular.ttf'
+    probe = font(root, primary_name, 48)
+
+    def mask_of(char):
+        mask = probe.getmask(char)
+        return mask.size, bytes(mask)
+
+    missing = mask_of(chr(0x10FFFF))
+    chunks = [(fallback, ''.join(chars))
+              for fallback, chars in groupby(text, key=lambda char: mask_of(char) == missing)]
+    needs_fallback = any(fallback for fallback, _ in chunks)
+
+    def runs_at(point_size):
+        primary = font(root, primary_name, point_size)
+        if phi:
+            primary.set_variation_by_axes([500])
+        fallback_face = None
+        if needs_fallback:
+            fallback_face = font(root, 'NotoSansSC.ttf', point_size)
+            fallback_face.set_variation_by_axes([500 if phi else 400])
+        return [(chunk, fallback_face if fallback else primary) for fallback, chunk in chunks]
+
+    runs = runs_at(size)
+    fitted_width = sum(face.getlength(chunk) for chunk, face in runs)
+    while fitted_width > width and size > 12:
+        size = max(12, min(size - 1, math.floor(size * width / fitted_width)))
+        runs = runs_at(size)
+        fitted_width = sum(face.getlength(chunk) for chunk, face in runs)
+    return runs
+
+
 def centered_text(image, text, face, center, color='white', stroke=0, stroke_fill='#20202c'):
-    bounds = face.getbbox(text, stroke_width=stroke)
-    layer = Image.new('RGBA', (bounds[2]-bounds[0]+16, bounds[3]-bounds[1]+16))
-    ImageDraw.Draw(layer).text((8-bounds[0], 8-bounds[1]), text, font=face, fill=color,
-                               stroke_width=stroke, stroke_fill=stroke_fill)
+    centered_runs(image, [(text, face)], center, color, stroke, stroke_fill)
+
+
+def centered_runs(image, runs, center, color='white', stroke=0, stroke_fill='#20202c'):
+    positioned = []
+    x = 0
+    for text, face in runs:
+        left, top, right, bottom = face.getbbox(text, anchor='ls', stroke_width=stroke)
+        positioned.append((x, text, face, (x+left, top, x+right, bottom)))
+        x += face.getlength(text)
+    bounds = [entry[3] for entry in positioned]
+    left = math.floor(min(bound[0] for bound in bounds))
+    top = min(bound[1] for bound in bounds)
+    right = math.ceil(max(bound[2] for bound in bounds))
+    bottom = max(bound[3] for bound in bounds)
+    layer = Image.new('RGBA', (right-left+16, bottom-top+16))
+    draw = ImageDraw.Draw(layer)
+    for x, text, face, _ in positioned:
+        draw.text((8+x-left, 8-top), text, font=face, anchor='ls', fill=color,
+                  stroke_width=stroke, stroke_fill=stroke_fill)
     layer = layer.crop(layer.getbbox())
     x, y = round(center[0]-layer.width/2), round(center[1]-layer.height/2)
     shadow = Image.new('RGBA', layer.size, (0, 0, 0, 150))
@@ -304,10 +353,8 @@ def draw_cover(root, size, settings, background, jacket, strip):
     image.alpha_composite(glow_layer.filter(ImageFilter.GaussianBlur(16)), (art_x-margin+10, art_y-margin+16))
     image.alpha_composite(art, (art_x, art_y))
     center_x = 1042 if four else 1362
-    song_font = fit_text(root, settings['title'], 'Exo-VariableFont_wght.ttf' if phi else 'Kazesawa-Regular.ttf', 97 if four else 108, 660 if four else 800)
-    if phi:
-        song_font.set_variation_by_axes([500])
-    centered_text(image, settings['title'], song_font, (center_x, 234 if four else 181))
+    song_title = fit_title(root, settings['title'], phi=phi, size=97 if four else 108, width=660 if four else 800)
+    centered_runs(image, song_title, (center_x, 234 if four else 181))
     title = title_image(root, four)
     image.alpha_composite(title, (round(center_x-title.width/2), round((406.5 if four else 383)-title.height/2)))
     selected = sorted(settings['difficulties'], key=lambda item: item['id'] not in ('ftr', 'in'))

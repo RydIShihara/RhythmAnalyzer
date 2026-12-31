@@ -71,12 +71,19 @@ class AffSnapshot:
         return tuple(sorted(values))
 
     @cached_property
-    def unique_note_times(self):
-        unique = []
+    def hit_counts(self):
+        counts = {}
+        first = None
         for time, _ in self.note_times:
-            if not unique or time-unique[-1] > 5:
-                unique.append(time)
-        return tuple(unique)
+            if first is None or time-first > 5:
+                first = time
+                counts[first] = 0
+            counts[first] += 1
+        return MappingProxyType(counts)
+
+    @cached_property
+    def unique_note_times(self):
+        return tuple(self.hit_counts)
 
     @cached_property
     def hidden_candidates(self):
@@ -126,10 +133,6 @@ def snapshot(path):
     path = Path(path).resolve()
     stat = path.stat()
     return _snapshot_cached(str(path), stat.st_mtime_ns, stat.st_size)
-
-
-def _copy_object(obj):
-    return Object(obj.start, obj.end, obj.text, obj.state, obj.group)
 
 
 def parse(text):
@@ -227,17 +230,6 @@ def _render_for(path, text, changes, parsed=None):
     return _render(text, changes, base_bpm=_manual_bpm(path, text), parsed=parsed)
 
 
-def ensure_group_timings(path):
-    """Set one base timing at zero in every hidden or dashed group."""
-    path = Path(path)
-    text = path.read_text(encoding='utf-8-sig')
-    updated = ensure_group_timings_text(text, _manual_bpm(path, text))
-    if updated == text:
-        return False
-    _commit(path, updated)
-    return True
-
-
 def ensure_group_timings_text(text, base_bpm):
     """Return AFF text with exactly one leading zero timing per managed group."""
     _, groups = parse(text)
@@ -299,8 +291,24 @@ def set_dashed(path, time, dashed):
         _commit(path, _render_for(path, text, changes, (objects, data.groups)))
 
 
-def playable_objects(path):
-    return [_copy_object(obj) for obj in snapshot(path).objects if obj.state != 'hidden']
+def set_visibility_and_dashed(path, *, visible_ms=(), hidden_ms=(), dashed_ms=(), dashed=False):
+    """Apply candidate visibility and solid/dashed state in one AFF rewrite."""
+    path = Path(path)
+    data = snapshot(path)
+    text, objects = data.text, data.objects
+    changes = {}
+    visible_ms, hidden_ms = sorted(visible_ms), sorted(hidden_ms)
+    for obj in objects:
+        if any(match_time(hidden_ms, time) is not None for time in obj.times):
+            changes[obj.start] = (obj.text, 'hidden')
+        elif obj.state == 'hidden' and any(match_time(visible_ms, time) is not None for time in obj.times):
+            changes[obj.start] = (obj.text, 'active')
+    for obj in objects:
+        state = changes.get(obj.start, (obj.text, obj.state))[1]
+        if state != 'hidden' and any(abs(value-time) <= 3 for value in obj.times for time in dashed_ms):
+            changes[obj.start] = (obj.text, 'dashed' if dashed else 'active')
+    if changes:
+        _commit(path, _render_for(path, text, changes, (objects, data.groups)))
 
 
 def hidden_candidates(path):

@@ -109,30 +109,54 @@ async function refreshStepCompletion(){
   if(!selectionCurrent(snapshot)||request!==stepRequest)return;
   stepCompletion={key,...status};updateActions();
 }
+const ringLabels={show_multi:'展示多押',show_flick:'展示红键'};
+function setRingButton(key,value){
+  const button=$(key);
+  button.setAttribute('aria-pressed',String(!!value));
+  button.textContent=ringLabels[key]+(value?'：开':'：关');
+}
+function ringMask(){
+  return ($('show_multi').ariaPressed==='true'?1:0) |
+    ($('source').value==='phi'&&$('show_flick').ariaPressed==='true'?2:0);
+}
+for(const key of Object.keys(ringLabels)){
+  const button=$(key);
+  button.onclick=()=>safe(async()=>{
+    const value=button.ariaPressed==='true'?0:1;
+    button.disabled=true;
+    try{
+      await api('/api/ring-setting',{key,value});
+      setRingButton(key,value);
+      activePreview?.applySettings?.();
+      outputsChanged();
+    }finally{button.disabled=false;}
+  });
+}
 function outputsChanged(){
   clearTimeout(stepTimer);
   stepTimer=setTimeout(()=>refreshStepCompletion().catch(()=>{}),150);
 }
-window.WorkbenchPlayback={toggle(){activePreview?.toggle?.();}};
 for(const type of ['keydown','keyup'])window.addEventListener(type,event=>{
-  if(event.code!=='Space'&&event.key!==' ')return;
-  if(event.isComposing)return;
-  const target=event.target instanceof Element?event.target:null;
-  if(window.CoverPanel?.isOpen()){
-    if(target?.closest('textarea,[contenteditable]:not([contenteditable="false"]),input:not([type]),input[type="text"]'))return;
-    event.preventDefault();event.stopImmediatePropagation();
-    if(type==='keydown'&&!event.repeat)window.CoverPanel.toggle();return;
-  }
-  if(target?.closest('dialog,textarea,select,[contenteditable]:not([contenteditable="false"]),input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="color"])'))return;
+  const space=event.code==='Space'||event.key===' ';
+  const delta=event.key==='ArrowLeft'?-1:event.key==='ArrowRight'?1:0;
+  if(!space&&!delta)return;
+  const target=event.target;
+  if(event.isComposing||target.isContentEditable||target instanceof HTMLTextAreaElement||
+    (target instanceof HTMLInputElement&&!['range','checkbox','radio','button','submit','reset','file','color'].includes(target.type)))return;
+  const root=document.querySelector('.cover-dialog[open]')||document;
+  const bar=Array.from(root.querySelectorAll('.player-controls')).find(node=>node.getClientRects().length);
+  if(!bar)return;
   event.preventDefault();event.stopImmediatePropagation();
-  if(type==='keydown'&&!event.repeat)window.WorkbenchPlayback.toggle();
+  if(type!=='keydown')return;
+  if(space){if(!event.repeat)bar.querySelector('[data-action="play"]').click();}
+  else bar.step?.(delta);
 },{capture:true});
 function current(){return {folder:$('folder').value,chart:Number($('chart').value)};}
 function query(){return new URLSearchParams({...current(),source:$('source').value}).toString();}
 function markDirty(){state.dirty=state.text!==state.original; $('dirty').textContent=state.dirty?'待自动保存':'已保存';if(state.dirty)scheduleTimingSave();}
 // Library and navigation only change the workspace view.
 const compactShelf=matchMedia('(max-width: 960px)');
-let gameFilter='all',sortByName=false;
+let gameFilter='all',sortByName=false,libraryMode='charts',archivedCharts=null;
 const shelf=$('shelf'),drawer=$('drawer'),toggleShelf=$('toggle-shelf');
 function syncShelf(){
   if(drawer.open)drawer.close();
@@ -208,31 +232,131 @@ document.addEventListener('keydown',event=>{
 });
 function library(reset=false){
   const search=$('search').value.trim().toLowerCase(),list=$('library'),old=list.scrollTop;
-  const items=state.charts.filter(item=>item.folder.toLowerCase().includes(search)&&
+  const source=libraryMode==='archive'?(archivedCharts||[]):state.charts;
+  const items=source.filter(item=>item.folder.toLowerCase().includes(search)&&
     (gameFilter==='all'||Object.values(item.sources).includes(gameFilter)));
   if(sortByName)items.sort((a,b)=>a.folder.localeCompare(b.folder,'zh-CN',{numeric:true}));
   $('chart-count').textContent=items.length;
+  const archived=libraryMode==='archive',entry=$('archive-entry');
+  $('library-title').textContent=archived?'已归档谱面':'谱面库';
+  entry.classList.toggle('archived',archived);
+  entry.title=archived?'返回谱面库':'已归档谱面';
+  entry.setAttribute('aria-label',entry.title);
+  $('search').placeholder=archived?'搜索已归档谱面…':'搜索谱面…';
+  $('search').setAttribute('aria-label',archived?'搜索已归档谱面':'搜索谱面');
   const rows=document.createDocumentFragment();
   for(const item of items){
-    const button=document.createElement('button'),badge=document.createElement('span'),name=document.createElement('span');
-    const phi=item.sources[item.default_chart??Math.max(...item.charts)]==='phi';
-    badge.textContent=phi?'P':'A';badge.className=phi?'game phi':'game';
+    const button=document.createElement(archived?'div':'button'),badge=document.createElement('span'),name=document.createElement('span');
+    button.className='library-item';
+    const games=new Set(Object.values(item.sources));
+    const phi=games.size===1&&games.has('phi');
+    badge.textContent=games.size>1?'A/P':phi?'P':'A';badge.className=phi?'game phi':'game';
     name.textContent=item.folder;button.title=item.folder;
     button.append(badge,name);
-    button.setAttribute('aria-label',(phi?'Phigros':'Arcaea')+' '+item.folder);
-    if(item.folder===$('folder').value){button.classList.add('active');button.setAttribute('aria-current','true');}
-    button.onclick=()=>guard(async()=>{
-      if(drawer.open)drawer.close();
-      $('folder').value=item.folder;await selectChart(true);
-    });
-    rows.append(button);
+    button.setAttribute('aria-label',(games.size>1?'Arcaea and Phigros':phi?'Phigros':'Arcaea')+' '+item.folder);
+    const row=document.createElement('div');row.className='library-row';
+    row.append(button);
+    if(archived){
+      row.append(archiveAction('restore',item.folder),archiveAction('delete',item.folder,
+        {identity:item.identity,modified_ns:item.modified_ns}));
+    }else{
+      if(item.folder===$('folder').value){button.classList.add('active');button.setAttribute('aria-current','true');}
+      button.onclick=()=>guard(async()=>{if(drawer.open)drawer.close();$('folder').value=item.folder;await selectChart(true);});
+      row.append(archiveAction('archive',item.folder));
+    }
+    rows.append(row);
   }
   if(!items.length){
     const empty=document.createElement('p');empty.className='empty';
-    empty.textContent=state.charts.length?'没有匹配的谱面':'导入谱面后会显示在这里';rows.append(empty);
+    empty.textContent=source.length?'没有匹配的谱面':libraryMode==='archive'?'暂无已归档谱面':'导入谱面后会显示在这里';rows.append(empty);
   }
   list.replaceChildren(rows);list.scrollTop=reset?0:old;
   if(!reset)revealSelection();
+}
+const archiveActions={
+  archive:{label:'归档',path:'M3 4h18v4H3zM5 8v12h14V8m-7 3v6m-3-3 3 3 3-3',message:'整首谱面及所有难度将移至已归档谱面，可随时恢复。'},
+  restore:{label:'恢复',path:'M4 10a8 8 0 1 1 1 7M4 4v6h6M12 8v5l3 2',message:'整首谱面及所有难度将移回谱面库。'},
+  delete:{label:'删除',path:'M4 7h16M6 7l1 14h10l1-14M9 7V3h6v4m-5 4v6m4-6v6',message:'将永久删除整个归档文件夹，包括所有难度、音频和导出文件。此操作无法撤销。'}
+};
+function archiveAction(action,folder,expected){
+  const {label,path}=archiveActions[action],button=document.createElement('button');
+  button.type='button';button.className='archive-action '+action;
+  button.title=label+'谱面';button.setAttribute('aria-label',label+' '+folder);
+  button.innerHTML='<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="'+path+'"/></svg>';
+  button.onclick=()=>confirmArchive(action,folder,undefined,expected);
+  return button;
+}
+function confirmFileAction(title,message,label,onConfirm){
+  const dialog=$('archive-dialog'),confirm=$('archive-confirm');
+  $('archive-heading').textContent=title;
+  $('archive-message').textContent=message;
+  confirm.textContent=label;
+  confirm.classList.toggle('delete',label==='永久删除');
+  dialog.returnValue='';
+  dialog.onclose=()=>{if(dialog.returnValue==='confirm')onConfirm();};
+  dialog.showModal();
+}
+function confirmArchive(action,folder,targetFolder,expected){
+  const {label,message}=archiveActions[action];
+  confirmFileAction(label+'谱面？','「'+folder+'」'+message,action==='delete'?'永久删除':label,()=>{
+    if(action==='delete')safe(async()=>{
+      try{await api('/api/archive',{action,folder,...expected});}
+      catch(error){
+        if(!String(error.message||error).includes('已变化'))throw error;
+        archivedCharts=(await api('/api/archives')).charts;library();
+        toast('归档谱面已变化，列表已刷新，请重新确认删除。',true);return;
+      }
+      archivedCharts=archivedCharts.filter(item=>item.folder!==folder);
+      library();toast('已删除归档谱面「'+folder+'」');
+    });
+    else guard(()=>moveArchived(action,folder,targetFolder));
+  });
+}
+async function showArchived(){
+  if(libraryMode==='archive')libraryMode='charts';
+  else{
+    archivedCharts=(await api('/api/archives')).charts;
+    libraryMode='archive';
+  }
+  library(true);
+}
+$('archive-entry').onclick=()=>safe(showArchived);
+async function moveArchived(action,folder,targetFolder){
+  if(activePreview?.flushEdits&&!await activePreview.flushEdits())throw new Error('音符修改未保存，无法移动谱面');
+  let result;
+  try{result=await api('/api/archive',{action,folder,...(targetFolder?{target_folder:targetFolder}:{})});}
+  catch(error){
+    if(!String(error.message||error).includes('同名'))throw error;
+    const renamed=prompt('目标位置已有同名文件夹，请输入移动后的新文件夹名。',folder);
+    if(!renamed)return;
+    result=await api('/api/archive',{action,folder,target_folder:renamed});
+  }
+  const moved=result.folder;
+  if(action==='archive'){
+    const index=state.charts.findIndex(item=>item.folder===folder),wasSelected=$('folder').value===folder;
+    state.charts=state.charts.filter(item=>item.folder!==folder);
+    if(archivedCharts)archivedCharts.push(result.summary);
+    library(true);
+    if(wasSelected){const next=state.charts[Math.min(Math.max(index,0),state.charts.length-1)];if(next){$('folder').value=next.folder;await selectChart(true);}else await clearChartSelection();}
+    toast('谱面已归档。',false,()=>confirmArchive('restore',moved,folder));
+  }else{
+    archivedCharts=(archivedCharts||[]).filter(item=>item.folder!==folder);state.charts.push(result.summary);
+    libraryMode='charts';library(true);
+    $('folder').value=moved;await selectChart(true);
+    toast('谱面已恢复到谱面库。',false,()=>confirmArchive('archive',moved,folder));
+  }
+}
+async function clearChartSelection(){
+  clearTimeout(previewTimer);selectionVersion++;await closePreview();
+  state.running=false;state.events=[];state.selected=0;state.text='';state.original='';state.dirty=false;
+  state.loadedFolder='';state.loadedChart=0;state.loadedSource='';state.lastStatus='idle';
+  $('folder').value='';$('chart').replaceChildren();$('source').value='arcaea';
+  $('song-title').value='';$('title').textContent='选择一张谱面';$('timing-name').textContent='';$('dirty').textContent='已保存';
+  $('note-start').value='';$('measure-start').value='';$('offset').value='';$('beats').value='';$('accents').value='';$('back-row').hidden=true;
+  $('timing-text').value='';$('timing-rows').replaceChildren();$('artifacts').replaceChildren();$('beat-preview').replaceChildren();
+  $('preview-title').textContent='暂无谱面';$('preview-content').replaceChildren();$('player-editing-slot').replaceChildren();
+  $('task-dock').hidden=true;$('task-indicator').hidden=true;
+  stepCompletion={key:'',steps:{},files:{}};updateActions();
 }
 async function guard(action){try{await flushTimingForNoteEdit();if(state.dirty)await save(true);}catch{state.pending=action;$('unsaved-dialog').showModal();return;}await safe(action);}
 async function safe(action){try{await action();}catch(error){toast(error.message,true);}}
@@ -253,10 +377,11 @@ function initialSelection(charts,tab,config){
 async function selectChart(resetChart=false,persist=true,refreshFolder=resetChart,initialSource,restoredChart){
   const version=++selectionVersion;
   state.running=false;$('task-dock').hidden=true;OverwritePrompt.update(null);
-  clearTimeout(previewTimer);closePreview();previewSequence++;
+  clearTimeout(previewTimer);await closePreview();previewSequence++;
   $('artifacts').replaceChildren();
-  if(refreshFolder){
-    const folder=$('folder').value,fresh=await api('/api/state?'+new URLSearchParams({folder}));
+  const selectedFolder=$('folder').value,selectedItem=state.charts.find(item=>item.folder===selectedFolder);
+  if(refreshFolder||(resetChart&&selectedItem&&selectedItem.default_chart===undefined)){
+    const folder=selectedFolder,fresh=await api('/api/state?'+new URLSearchParams({folder}));
     if(version!==selectionVersion||$('folder').value!==folder)return;
     state.charts=state.charts.map(item=>item.folder===folder?(fresh.charts[0]||item):item);
   }
@@ -290,19 +415,21 @@ async function selectChart(resetChart=false,persist=true,refreshFolder=resetChar
 }
 function updateActions(){
   const phi=$('source').value==='phi';
+  const hasSelection=Boolean($('folder').value&&$('chart').value);
   $('game-badge').textContent=(phi?'Phigros':'Arcaea')+'  ·  '+$('chart').value;
   $('game-badge').classList.toggle('phi',phi);
   $('base-bpm-setting').hidden=phi;
   $('phi-fallback-setting').hidden=!phi;
   $('arc-fragment-setting').hidden=phi;
-  $('base-bpm').disabled=state.running;
-  $('arc-fragment').disabled=state.running;
+  $('base-bpm').disabled=state.running||!hasSelection;
+  $('arc-fragment').disabled=state.running||!hasSelection;
+  $('phi-fallback').disabled=state.running||!hasSelection;
   let stepNumber=0;
   for(const button of $('steps').querySelectorAll('button')){
     button.hidden=false;
     if(!button.hidden)button.querySelector('.step-number').textContent=String(++stepNumber).padStart(2,'0');
   }
-  $('steps').style.setProperty('--step-count',6);
+  $('steps').style.setProperty('--step-count',5);
   $('steps').querySelector('[data-stage="prepare"] small').textContent=phi?'提取音符与 BPM 分组':'AFF 预处理';
   $('steps').querySelector('[data-stage="video"] small').textContent=phi?'打击音与节奏视频':'音频、节奏与俯视';
   $('cancel').disabled=!state.running;
@@ -323,7 +450,7 @@ function updateActions(){
   for(const label of $('artifacts').querySelectorAll('[data-output-name]')){
     label.hidden=!statusMatches||stepCompletion.files[label.dataset.outputName]!=='stale';
   }
-  for(const id of ['source','song-title','offset','volume','note-start','measure-start','version','a192','reload','save','timing-text'])$(id).disabled=state.running;
+  for(const id of ['source','song-title','offset','volume','note-start','measure-start','version','reload','save','timing-text'])$(id).disabled=state.running||!hasSelection;
   for(const id of ['beats','accents','apply-lines'])$(id).disabled=state.running||!state.events.length;
   document.querySelectorAll('#timing-rows input').forEach(input=>input.disabled=state.running);
   if(state.loadedFolder!==$('folder').value||state.loadedChart!==Number($('chart').value)||state.loadedSource!==$('source').value){
@@ -337,23 +464,12 @@ function updateActions(){
   $('live-playback').hidden=!liveActive;
   $('topview-layout').classList.toggle('no-topview',!arcaea);
   $('view-options').hidden=!arcaea||!liveActive;
+  $('show_multi').hidden=!liveActive;
+  $('show_flick').hidden=arcaea||!liveActive;
   $('topview-content').hidden=!arcaea;
   document.querySelector('.preview-launcher').classList.toggle('with-topview',arcaea&&liveActive);
   $('preview-description').textContent=state.filePreview?'正在查看输出文件':state.finalMode?'最终画布 1920×1080，60 fps，按首音对齐并裁取共同时间区间。':arcaea?'俯视图读取原始 AFF，与节奏图同步播放。':'按当前 Timing 滚动，点击音符即可编辑。';
-  for(const id of ['topview-side','topview-skin','topview-beats'])$(id).disabled=state.running;
-  const workflow=$('workflow-summary');
-  const workflowMessage=$('workflow-message');$('open-live-edit').disabled=!$('folder').value||state.running||
-    state.loadedFolder!==$('folder').value||state.loadedChart!==Number($('chart').value)||state.loadedSource!==$('source').value;
-  if(!$('folder').value)workflowMessage.textContent='选择谱面后显示当前状态和建议的下一步。';
-  else if(!statusMatches)workflowMessage.textContent='正在读取当前难度的产物状态…';
-  else{
-    const steps=stepCompletion.steps||{},stale=value=>value==='stale'||value==='missing';
-    if(stale(steps.prepare))workflowMessage.textContent='下一步：处理谱面。日常修改请使用即时编辑；重处理会按所选方式改变现有处理谱。';
-    else if(stale(steps.analyze))workflowMessage.textContent='节奏分析待更新，重新分析可能覆盖手动时值。';
-    else if(stale(steps.video))workflowMessage.textContent='谱面与节奏已处理。渲染素材会生成节奏图、音频及视频，无需重复手动绘制节奏图。';
-    else if(stale(steps.compose))workflowMessage.textContent='主要渲染产物已就绪，合成视频待更新。可直接返回即时编辑继续操作。';
-    else workflowMessage.textContent='当前谱面产物与输入匹配。可直接打开即时编辑继续操作，或按需重新生成输出。';
-  }
+  for(const id of ['topview-side','topview-skin','topview-beats'])$(id).disabled=state.running||!hasSelection;
 }
 function topviewOptions(){return {side:$('topview-side').value,skin:$('topview-skin').value,view_beats:$('topview-beats').value};}
 async function loadTopviewSkins(){
@@ -363,6 +479,30 @@ async function loadTopviewSkins(){
   if(Array.from($('topview-skin').options).some(option=>option.value===previous))$('topview-skin').value=previous;
 }
 function durationLabel(seconds){if(seconds===null||seconds===undefined||!Number.isFinite(seconds))return '估算中';seconds=Math.max(0,Math.round(seconds));return seconds>=60?`${Math.floor(seconds/60)} 分 ${seconds%60} 秒`:`${seconds} 秒`;}
+function deleteArtifact(snapshot,file){
+  const {name}=file;
+  const warning=name.startsWith('rhythm_')?'该文件包含已保存的音符编辑。':
+    name.startsWith('preview_')?'该文件是导入的预览视频。':
+    name.startsWith('cover_')?'该封面由所有难度共用。':'';
+  confirmFileAction('删除输出文件？','将永久删除「'+snapshot.folder+'」中的「'+name+'」。'+warning+'此操作无法撤销。','永久删除',()=>safe(async()=>{
+    if(!selectionCurrent(snapshot))return;
+    const processedPhi=name===`${snapshot.chart}p.phi`;
+    if(name.startsWith('rhythm_')||processedPhi||state.filePreview||state.finalMode){
+      clearTimeout(previewTimer);
+      await closePreview();
+      if(!selectionCurrent(snapshot))return;
+    }
+    try{await api('/api/artifacts/delete',{...snapshot,...file});}
+    catch(error){
+      if(!String(error.message||error).includes('已变化'))throw error;
+      await artifacts(snapshot);toast('输出文件已变化，列表已刷新，请重新确认删除。',true);return;
+    }
+    if(!selectionCurrent(snapshot))return;
+    await artifacts(snapshot);
+    if(selectionCurrent(snapshot))await refreshStepCompletion();
+    toast(processedPhi?'处理谱已删除，请重新运行预处理。':'已删除「'+name+'」');
+  }));
+}
 async function artifacts(snapshot=selectionSnapshot()){
   if(!snapshot.folder)return;const files=await api('/api/artifacts?'+new URLSearchParams(snapshot));if(!selectionCurrent(snapshot))return;$('artifacts').replaceChildren();
   if(!files.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='尚无生成结果';$('artifacts').append(empty);return;}
@@ -372,13 +512,13 @@ async function artifacts(snapshot=selectionSnapshot()){
     const info=document.createElement('div'),name=document.createElement('div'),size=document.createElement('small');name.className='artifact-name';name.textContent=file.name;size.textContent=file.size>1048576?(file.size/1048576).toFixed(1)+' MB':(file.size/1024).toFixed(1)+' KB';
     const status=document.createElement('small');status.className='stale-output';status.dataset.outputName=file.name;status.textContent='待更新';
     status.hidden=stepCompletion.key!==stepSelectionKey()||stepCompletion.files[file.name]!=='stale';info.append(name,size,status);
-    const preview=document.createElement('button');preview.textContent='预览';preview.onclick=()=>safe(()=>previewFile(file));
-    const download=document.createElement('a');download.textContent='下载';download.href=file.url;download.download=file.name;
-    row.append(icon,info,preview,download);$('artifacts').append(row);
+    const remove=document.createElement('button');remove.textContent='删除';
+    remove.setAttribute('aria-label','删除 '+file.name);
+    remove.onclick=()=>deleteArtifact(snapshot,file);
+    row.append(icon,info,remove);$('artifacts').append(row);
   }
 }
 $('search').oninput=()=>library(true);
-$('open-live-edit').onclick=()=>guard(()=>livePreview(true));
 $('song-title').onchange=()=>safe(async()=>{
   const snapshot=selectionSnapshot(),value=$('song-title').value.trim();
   if(!snapshot.folder||snapshot.folder!==state.loadedFolder||snapshot.chart!==state.loadedChart)return;
@@ -389,19 +529,31 @@ $('song-title').onchange=()=>safe(async()=>{
   toast('曲名已保存');
 });
 $('import-chart').onclick=()=>ChartImport.open(async()=>{
-  const data=await api('/api/state'),folder=$('folder').value;
+  const data=await api('/api/state?summary=1'),folder=$('folder').value;
   state.charts=data.charts;$('chart-count').textContent=state.charts.length;
-  $('folder').replaceChildren(...state.charts.map(item=>new Option(item.folder,item.folder)));
-  if(state.charts.some(item=>item.folder===folder))$('folder').value=folder;
-  else if(state.charts.length){await selectChart(true,!state.running,false);return;}
+  if(state.charts.length&&!state.charts.some(item=>item.folder===folder)){
+    $('folder').value=state.charts[0].folder;
+    await selectChart(true,!state.running,false);return;
+  }
   library();updateActions();
 });
 $('phi-fallback').onchange=()=>safe(async()=>{
   await api('/api/song-config',{...current(),phi_fallback:$('phi-fallback').value});
   toast('当前难度兜底网格已保存，重新分析节奏后生效');
 });
-$('video-cache').onclick=()=>safe(()=>VideoCache.open({api,onDeleting:()=>{clearTimeout(previewTimer);closePreview();},onDeleted:async()=>{await artifacts();await refreshStepCompletion();}}));
-$('folder').onchange=()=>{const chosen=$('folder').value;$('folder').value=state.loadedFolder;guard(async()=>{$('folder').value=chosen;await selectChart(true);});};
+$('video-cache').onclick=()=>safe(()=>VideoCache.open({api,onDeleting:async()=>{clearTimeout(previewTimer);await closePreview();},onDeleted:async()=>{await artifacts();await refreshStepCompletion();}}));
+const renderWorkers=$('render-workers');
+renderWorkers.onchange=()=>safe(async()=>{
+  renderWorkers.disabled=true;
+  try{
+    await api('/api/render-workers',{value:Number(renderWorkers.value)});
+    renderWorkers.dataset.saved=renderWorkers.value;
+    toast('渲染并行数已保存，下次渲染生效');
+  }catch(error){
+    renderWorkers.value=renderWorkers.dataset.saved;
+    throw error;
+  }finally{renderWorkers.disabled=false;}
+});
 $('chart').onchange=()=>{const chosen=$('chart').value;$('chart').value=state.loadedChart;guard(async()=>{$('chart').value=chosen;await selectChart();});};
 $('source').onchange=()=>{const chosen=$('source').value;$('source').value=state.loadedSource||'arcaea';guard(async()=>{await selectChart(false,true,false,chosen);});};
 for(const id of ['base-bpm','arc-fragment'])$(id).onchange=()=>safe(async()=>{
@@ -413,16 +565,21 @@ for(const id of ['base-bpm','arc-fragment'])$(id).onchange=()=>safe(async()=>{
     await api('/api/song-config',{...current(),arc_fragment:$('arc-fragment').value});
     toast('当前难度碎蛇设置已保存；只有运行“处理谱面”才会应用');
   }
-  if(id==='base-bpm')schedulePreview();
+  if(id==='base-bpm')invalidatePreview();
 });
-for(const id of ['volume','version','a192'])$(id).onchange=()=>safe(async()=>{
+for(const id of ['volume','version'])$(id).onchange=()=>safe(async()=>{
   const snapshot=selectionSnapshot();
   const payload=current();payload.offset=$('offset').value.trim();payload.volume=Number($('volume').value);
-  for(const key of ['version','a192'])payload[key]=Number($(key).checked);
-  persistSelection(payload,snapshot);if(!selectionCurrent(snapshot))return;toast('本标签页设置已保存');schedulePreview();
+  payload.version=Number($('version').checked);
+  persistSelection(payload,snapshot);if(!selectionCurrent(snapshot))return;toast('本标签页设置已保存');activePreview?.applySettings?.();
 });
-document.querySelectorAll('[data-stage]').forEach(button=>button.onclick=()=>safe(()=>button.dataset.stage==='compose'?finalPreview():button.dataset.stage==='cover'?CoverPanel.open({api,selection:{...current(),source:$('source').value},onSideChange:value=>{$('topview-side').value=value;},onTitleChange:value=>{$('song-title').value=value;$('title').textContent=value;},onSaved:async()=>{await artifacts();await refreshStepCompletion();},onClose:()=>schedulePreview()}):run(button.dataset.stage)));
+document.querySelectorAll('[data-stage]').forEach(button=>button.onclick=()=>safe(()=>button.dataset.stage==='compose'?finalPreview():button.dataset.stage==='cover'?CoverPanel.open({api,selection:{...current(),source:$('source').value},onSideChange:value=>{$('topview-side').value=value;},onTitleChange:value=>{$('song-title').value=value;$('title').textContent=value;},onSaved:async()=>{await artifacts();await refreshStepCompletion();},onClose:()=>{if($('source').value==='arcaea')void activePreview?.refreshTopview?.();}}):run(button.dataset.stage)));
 $('cancel').onclick=()=>safe(async()=>{await api('/api/cancel',current());toast('正在停止当前谱面的任务');});
+$('open-output-folder').onclick=()=>safe(async()=>{
+  const snapshot=selectionSnapshot();
+  if(!snapshot.folder)throw new Error('请先选择谱面');
+  await api('/api/artifacts/open-folder',snapshot);
+});
 $('refresh-artifacts').onclick=()=>safe(async()=>{await refreshStepCompletion();await artifacts();});
 $('view-options').onclick=()=>$('view-dialog').showModal();
 for(const id of ['topview-side','topview-skin','topview-beats'])$(id).onchange=()=>safe(async()=>{
@@ -433,10 +590,11 @@ for(const id of ['topview-side','topview-skin','topview-beats'])$(id).onchange=(
 $('unsaved-cancel').onclick=()=>{$('unsaved-dialog').close();state.pending=null;};
 $('unsaved-discard').onclick=()=>safe(async()=>{const action=state.pending;state.pending=null;$('unsaved-dialog').close();state.text=state.original;markDirty();await action();});
 $('unsaved-save').onclick=()=>safe(async()=>{await flushTimingForNoteEdit();await save();const action=state.pending;state.pending=null;$('unsaved-dialog').close();await action();});
-window.addEventListener('beforeunload',event=>{if(state.dirty){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if(state.dirty||activePreview?.hasUnsavedEdits?.()){event.preventDefault();event.returnValue='';}});
 
 async function init(){
-  const data=await api('/api/state');WorkbenchUI.token=data.token;state.charts=data.charts;$('chart-count').textContent=data.charts.length;
+  const data=await api('/api/state?summary=1');WorkbenchUI.token=data.token;state.charts=data.charts;$('chart-count').textContent=data.charts.length;
+  for(const key of Object.keys(ringLabels))setRingButton(key,data.config[key]);
   await loadTopviewSkins();
   try{const preferences=JSON.parse(localStorage.getItem('workbench-topview')||'{}');
     for(const [key,id] of [['skin','topview-skin'],['view_beats','topview-beats']])
@@ -444,14 +602,19 @@ async function init(){
         const value=String(preferences[key]);if(key!=='skin'||Array.from($(id).options).some(option=>option.value===value))$(id).value=value;
       }
   }catch{}
-  for(const item of data.charts){const option=document.createElement('option');option.value=item.folder;option.textContent=item.folder;$('folder').append(option);}
+  const cpuCount=data.cpu_count;
+  const autoWorkers=data.auto_render_workers;
+  renderWorkers.options[0].textContent=`自动（${autoWorkers} 路）`;
+  for(let count=1;count<=cpuCount;count++){const option=document.createElement('option');option.value=String(count);option.textContent=`${count} 路`;renderWorkers.append(option);}
+  renderWorkers.value=renderWorkers.dataset.saved=String(data.config.render_workers);
+  renderWorkers.disabled=false;
   const saved=tabSettings(),prefs={...data.config,...saved};
   const start=initialSelection(data.charts,saved,data.config);
   if(start.folder)$('folder').value=start.folder;
-  for(const key of ['offset','volume'])$(key).value=prefs[key];for(const key of ['version','a192'])$(key).checked=!!prefs[key];
+  for(const key of ['offset','volume'])$(key).value=prefs[key];$('version').checked=!!prefs.version;
   const missing=Object.entries(data.dependencies).filter(([,ready])=>!ready).map(([name])=>name);if(!data.ffmpeg)missing.push('FFmpeg');
   $('environment').textContent=missing.length?'缺少依赖：'+missing.join('、'):'● 渲染依赖已就绪';$('environment').classList.toggle('warning',!!missing.length);
-  if(data.charts.length)await selectChart(false,true,false,start.source,start.chart);
+  if(data.charts.length)await selectChart(start.chart===undefined,true,true,start.source,start.chart);
   if(location.hash==='#focus')focusPreview(true,{writeHash:false});
   let pollTimer=0,polling=false;
   async function pollAgain(){

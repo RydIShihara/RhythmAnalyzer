@@ -1,6 +1,0 @@
-numpy
-Pillow
-pydub
-svgwrite
-CairoSVG
-tqdm

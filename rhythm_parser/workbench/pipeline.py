@@ -9,9 +9,8 @@ def plan(source, stage):
         'topview': [('直接渲染俯视视频', 'topview')],
         'prepare': [('处理谱面', 'prepare')],
         'analyze': [('分析时值', 'analyze')],
-        'svg': [('绘制节奏图', 'svg')],
-        'video': ([('4.1 合成 Phi 打击音', 'audio'), ('4.2 合成节奏视频', 'video')] if source == 'phi' else
-                  [('4.1 合成 Arcaea 打击音', 'audio'), ('4.2 合成节奏视频', 'video'), ('4.3 合成俯视视频', 'topview')]),
+        'video': ([('3.1 合成 Phi 打击音', 'audio'), ('3.2 合成节奏视频', 'video')] if source == 'phi' else
+                  [('3.1 合成 Arcaea 打击音', 'audio'), ('3.2 渲染节奏与俯视视频', 'video')]),
     }
     if stage not in actions:
         raise ValueError('未知操作')
@@ -52,19 +51,20 @@ def execute_action(config, action, env):
         from rhythm_parser.chart.analysis import analyze_phi, analyze_arcaea
         if should_generate(config.rhythm_path, 'analyze'):
             (analyze_phi if config.is_phi else analyze_arcaea)(config)
-    elif action == 'svg':
-        from rhythm_parser.render.svg import render_chart
-        render_chart(config)
     elif action == 'audio':
         from rhythm_parser.render.audio import build_phi_audio, build_arcaea_audio
         if should_generate(config.note_audio_path, 'audio'):
             (build_phi_audio if config.is_phi else build_arcaea_audio)(config)
-    elif action == 'video':
-        from rhythm_parser.render.video import render_video
-        render_video(config)
-    elif action == 'topview':
-        from rhythm_parser.render.topview.renderer import render_video
-        render_video(config.root, config.chart_dir, config.chart, json.loads(env.get('RHYTHM_TOPVIEW', '{}')))
+    elif action in ('video', 'topview'):
+        from rhythm_parser.render import canvas, video
+        videos = []
+        if action == 'video':
+            videos.append(video.prepare_video(config))
+        if action == 'topview' or not config.is_phi:
+            from rhythm_parser.render.topview.renderer import prepare_video
+            options = json.loads(env.get('RHYTHM_TOPVIEW', '{}'))
+            videos.append(prepare_video(config.root, config.chart_dir, config.chart, options))
+        canvas.encode(config.root, videos, config.render_workers)
     elif action == 'compose':
         from rhythm_parser.render.composition import render
         render(config)

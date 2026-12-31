@@ -11,8 +11,8 @@ import sys
 from collections import deque
 from itertools import islice
 from pathlib import Path
-from rhythm_parser.config import load_config, resolve_audio_offset, chart_config, read, write
-from rhythm_parser.files import chart_directory, file_transaction
+from rhythm_parser.config import load_config, resolve_audio_offset, chart_config
+from rhythm_parser.files import chart_directory
 from rhythm_parser.chart.timing import read_timing, format_fraction, chart_first_note_beat
 from tqdm import tqdm as TerminalProgress
 from types import SimpleNamespace
@@ -46,13 +46,23 @@ def should_generate(paths, kind='output'):
     return True
 
 class tqdm(TerminalProgress):
+    _first_progress = None
+
     def display(self, msg=None, pos=None):
         if _events is None:
             return
         elapsed = max(0, time.time() - getattr(self, 'start_t', time.time()))
-        rate = self.n / elapsed if elapsed else 0
+        # Exclude process startup and wait for a throughput sample.
+        rate = 0
+        if self.n > 0:
+            if self._first_progress is None:
+                self._first_progress = (time.monotonic(), self.n)
+            started, initial_count = self._first_progress
+            sample_time = time.monotonic() - started
+            if sample_time >= 2:
+                rate = (self.n - initial_count) / sample_time
         _events.put(('progress', dict(label=self.desc, current=self.n, total=self.total,
-            elapsed=elapsed, rate=rate, remaining=(self.total-self.n)/rate if self.total and rate else None)))
+            elapsed=elapsed, rate=rate, remaining=(self.total-self.n)/rate if self.total and rate > 0 else None)))
 
 class _Log:
     def write(self, text):
@@ -95,7 +105,7 @@ def selection(root, payload):
 def settings(payload, root=ROOT):
     result = {}
     for key, convert, default in [('volume', float, 0.7),
-                                  ('version', int, 0), ('longchart', int, 0), ('a192', int, 0)]:
+                                  ('version', int, 0), ('longchart', int, 0)]:
         result[key] = convert(payload.get(key, default))
     offset = payload.get('offset',0)
     directory = chart_directory(root,payload['folder']) if ':' in str(offset) and payload.get('folder') else None
@@ -103,7 +113,7 @@ def settings(payload, root=ROOT):
     result['offset'] = resolve_audio_offset(offset,timing_path=timing_path,text=payload.get('text'))
     if not 0 < result['volume'] <= 2:
         raise ValueError('音乐音量必须大于 0 且不超过 2')
-    if any(result[key] not in (0, 1) for key in ('version', 'longchart', 'a192')):
+    if any(result[key] not in (0, 1) for key in ('version', 'longchart')):
         raise ValueError('开关配置必须为 0 或 1')
     return result
 
@@ -191,9 +201,9 @@ class Jobs:
                 save_alignment(self.root, directory, chart, source, composition, data)
                 self.cancelled = False
                 self.log_cursor += 1
-                self.state = dict(status='running', step='准备合成最终视频', completed=0, total=1,
+                self.state = dict(status='running', stage=stage, step='准备合成最终视频', completed=0, total=1,
                                   folder=directory.name, chart=chart, source=source, progress=None, logs=deque(maxlen=2500))
-                threading.Thread(target=self.run, args=(steps, dict(folder=directory.name, chart=chart, source=source), source, True,
+                threading.Thread(target=self.run, args=(steps, dict(folder=directory.name, chart=chart, source=source), True,
                                                        {'RHYTHM_COMPOSITION': json.dumps(composition),
                                                         'RHYTHM_COMPOSITION_PROBES': json.dumps(probes)}), daemon=True).start()
             return
@@ -201,7 +211,7 @@ class Jobs:
             from rhythm_parser.render.topview.renderer import options
             if source != 'arcaea':
                 raise ValueError('俯视渲染只支持 Arcaea AFF')
-            topview_options = options(payload, self.root)
+            topview_options = options(payload)
             if not (directory / f'{chart}.aff').is_file():
                 raise ValueError('没有找到对应的原始 AFF')
             with self.lock:
@@ -209,9 +219,9 @@ class Jobs:
                     raise ValueError('已有任务运行中，请等待完成或先停止')
                 self.cancelled = False
                 self.log_cursor += 1
-                self.state = dict(status='running', step='准备俯视渲染', completed=0, total=1,
+                self.state = dict(status='running', stage=stage, step='准备俯视渲染', completed=0, total=1,
                                   folder=directory.name, chart=chart, source=source, progress=None, logs=deque(maxlen=2500))
-                threading.Thread(target=self.run, args=(steps, {'folder': directory.name, 'chart': chart, 'source': source}, source, True,
+                threading.Thread(target=self.run, args=(steps, {'folder': directory.name, 'chart': chart, 'source': source}, True,
                                                        {'RHYTHM_TOPVIEW': json.dumps(topview_options)}), daemon=True).start()
             return
         overrides = {**settings(payload, self.root), 'folder': directory.name, 'chart': chart, 'source': source}
@@ -234,7 +244,7 @@ class Jobs:
                 extra_env['RHYTHM_PREPARE_MODE'] = prepare_mode or 'reset'
         if source == 'arcaea' and stage == 'video':
             from rhythm_parser.render.topview.renderer import options
-            extra_env['RHYTHM_TOPVIEW'] = json.dumps(options(payload.get('topview', {}), self.root))
+            extra_env['RHYTHM_TOPVIEW'] = json.dumps(options(payload.get('topview', {})))
         timing_path = directory / f'timing_{chart}.txt'
         document = read_timing(timing_path) if timing_path.exists() else None
         overrides['first_note_beat'] = format_fraction(chart_first_note_beat(load_config(self.root / 'config.txt'), document))
@@ -243,13 +253,13 @@ class Jobs:
                 raise ValueError('已有任务运行中，请等待完成或先停止')
             self.cancelled = False
             self.log_cursor += 1
-            self.state = dict(status='running', step='准备任务', completed=0, total=len(steps),
+            self.state = dict(status='running', stage=stage, step='准备任务', completed=0, total=len(steps),
                               folder=directory.name, chart=chart, source=source, progress=None, logs=deque(maxlen=2500))
             regenerate = bool(payload.get('rebuild', True))
-            threading.Thread(target=self.run, args=(steps, overrides, source, regenerate, extra_env),
+            threading.Thread(target=self.run, args=(steps, overrides, regenerate, extra_env),
                              daemon=True).start()
 
-    def run(self, steps, overrides, source, rebuild, extra_env=None):
+    def run(self, steps, overrides, rebuild, extra_env=None):
         env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1',
                'RHYTHM_WEB_JOB': '1', 'RHYTHM_REBUILD': str(int(rebuild)),
                'RHYTHM_CONFIG': json.dumps(overrides)}
@@ -324,8 +334,8 @@ class Jobs:
             if self.cancel_event is not None:
                 self.cancel_event.set()
             process = self.process
-            # Chart and rhythm commits are allowed to finish before their worker exits.
-            safe_commit_actions = {'prepare', 'analyze', 'rebuild_source'}
+            # Let render workers stop their child processes and remove the segment directory.
+            safe_commit_actions = {'prepare', 'analyze', 'rebuild_source', 'video', 'topview'}
             if process and process.is_alive() and self.action not in safe_commit_actions:
                 if os.name == 'nt':
                     result = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],

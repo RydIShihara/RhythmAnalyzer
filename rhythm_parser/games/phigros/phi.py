@@ -1,6 +1,6 @@
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 import json
 import re
@@ -21,7 +21,7 @@ class Note:
     duration: Fraction = Fraction(0)
     state: str = 'active'
 
-    @property
+    @cached_property
     def coordinate(self):
         # Common exact clock across BPM groups; no milliseconds or rounding.
         return self.time / self.bpm
@@ -32,6 +32,7 @@ def processed_path(path):
     return path.with_name(path.stem + 'p.phi') if path.suffix == '.json' else path
 
 
+@lru_cache(maxsize=8192)
 def native_number(value):
     value = Fraction(value)
     denominator = value.denominator
@@ -50,14 +51,20 @@ def read(path):
     path = processed_path(path)
     if not path.is_file():
         raise ValueError(f'请先处理 Phigros 谱面：缺少 {path.name}')
-    stat = path.stat()
-    main, notes = _read_cached(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    cache = _chart_cache(path.resolve())
+    stamp = path.stat()
+    if cache.get('stamp') != (stamp.st_mtime_ns, stamp.st_size):
+        cache.update(stamp=(stamp.st_mtime_ns, stamp.st_size), chart=_parse(path))
+    main, notes = cache['chart']
     return main, list(notes)
 
 
 @lru_cache(maxsize=8)
-def _read_cached(path_text, modified_ns, size):
-    path = Path(path_text)
+def _chart_cache(path):
+    return {}
+
+
+def _parse(path):
     notes, stack = [], []
     bpm, state = None, 'active'
     main = None
@@ -98,7 +105,7 @@ def _read_cached(path_text, modified_ns, size):
 
 def write(path, main, notes):
     path = processed_path(path)
-    lines = []
+    lines, ordered = [], []
     bpms = [main] + sorted({n.bpm for n in notes} - {main})
     for bpm in bpms:
         outer = bpm != main
@@ -115,6 +122,7 @@ def write(path, main, notes):
             if attr:
                 lines += [f'{indent}timinggroup({attr}){{', f'{indent}    bpm({native_number(bpm)});']
                 prefix += '    '
+            ordered.extend(selected)
             for n in selected:
                 args = f'{native_number(n.time)},{native_number(n.duration)}' if n.kind == 'hold' else native_number(n.time)
                 lines.append(f'{prefix}{n.kind}({args});')
@@ -125,7 +133,8 @@ def write(path, main, notes):
     text = '\n'.join(lines)+'\n'
     from rhythm_parser.files import atomic_write
     atomic_write(path, text)
-    _read_cached.cache_clear()
+    stamp = path.stat()
+    _chart_cache(path.resolve()).update(stamp=(stamp.st_mtime_ns, stamp.st_size), chart=(main, tuple(ordered)))
 
 
 def import_json(path):

@@ -1,16 +1,15 @@
 'use strict';
-window.TopviewPreview={async create(data,parent){
-  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+window.TopviewPreview={async create(data,parent,offline=false){
+  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:offline});
   canvas.className='topview-canvas';canvas.width=data.options.width;canvas.height=data.options.height;
   canvas.style.setProperty('--track-ratio',canvas.width/canvas.height);
   parent.append(canvas);
   const ground=document.createElement('canvas'),groundCtx=ground.getContext('2d');
-  let position=0,destroyed=false,textures={},arcImages=new Map(),arcHeads=new Map(),arcConnectors=new Map(),arcPixels={},arcBytes=0,prefetchAfter=0,prefetchRunning=false,opaqueTrack=null;
+  let position=0,destroyed=false,textures={},arcImages=new Map(),arcHeads=new Map(),arcConnectors=new Map(),arcPixels={},arcBytes=0,prefetchAfter=0,prefetchRunning=false,opaqueTrack=null,redrawFrame=0;
   let visibleArcKeys=new Set();
   const ARC_CACHE_BUDGET=128*1024*1024,colorCache=new Map();
   const current=()=>position;
   let request=0;
-  const playing=false;
   const message=text=>toast(text,true);
   function makeIntervalTree(items){
     if(!items.length)return null;
@@ -51,6 +50,7 @@ window.TopviewPreview={async create(data,parent){
     while(lo<hi){const mid=(lo+hi)>>1;if(table[mid][0]<=time)lo=mid+1;else hi=mid;}
     const [start,rate,position]=table[Math.max(0,lo-1)];return position+(time-start)*rate;
   }
+  const beatlinePositions=(data.beatlines||[]).map((time,index)=>[scrollPosition(data.groups[0],Math.trunc(time)),index]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
   function inView(event,now,ahead=0,origin){
     const group=data.groups[event.group];if(!event.hasScrollPoints||event.end<=now||Math.abs(group.depth)<1e-8)return false;
     origin=origin??scrollPosition(group,now);
@@ -84,12 +84,18 @@ window.TopviewPreview={async create(data,parent){
     return [time,...[1,2,3].map(channel=>a[channel]+(b[channel]-a[channel])*t),t];
   }
   function meshTimes(event,start,end){
-    if(event.mesh_times)return [start,...event.mesh_times.filter(time=>time>start&&time<end),end];
+    if(event.mesh_times){
+      const values=event.mesh_times;let lo=0,hi=values.length;
+      while(lo<hi){const mid=(lo+hi)>>1;if(values[mid]<=start)lo=mid+1;else hi=mid;}
+      const first=lo;lo=0;hi=values.length;
+      while(lo<hi){const mid=(lo+hi)>>1;if(values[mid]<end)lo=mid+1;else hi=mid;}
+      const last=lo,result=[start];for(let index=first;index<last;index++)result.push(values[index]);result.push(end);return result;
+    }
     const count=Math.max(1,Math.min(4096,Math.ceil((end-start)/8)));
     return Array.from({length:count+1},(_,index)=>start+(end-start)*index/count);
   }
-  function localRenderOrder(now,hidden){
-    const commands=[],span=data.window_ms,visible=visibleEvents(now),origins=visible.origins;
+  function localRenderOrder(now,hidden,visible){
+    const commands=[],span=data.window_ms,origins=visible.origins;
     for(const event of visible.events){
       if(hidden.has(event.group))continue;
       const kind=event.kind,group=data.groups[event.group],origin=origins[event.group];
@@ -110,9 +116,9 @@ window.TopviewPreview={async create(data,parent){
     commands.sort((a,b)=>a.ground-b.ground||a.height-b.height||a.tap-b.tap||a.event.id-b.event.id);
     return {commands,origins};
   }
-  function renderOrder(now,hidden){
-    const visible=localRenderOrder(now,hidden),commands=visible.commands,g=geometry(now),segments=[],taps=new Map();
-    const origins=visible.origins;
+  function renderOrder(now,g,visible){
+    const ordered=localRenderOrder(now,g.hidden,visible),commands=ordered.commands,segments=[],taps=new Map();
+    const origins=ordered.origins;
     for(const command of commands)if(['arc','trace'].includes(command.event.kind))command.start=Math.max(now,command.start);
     const project=(event,time)=>{
       const group=data.groups[event.group],point=['arc','trace'].includes(event.kind)?meshPoint(event,time):null;
@@ -307,9 +313,9 @@ window.TopviewPreview={async create(data,parent){
     if(preload&&arcBytes+bytes>ARC_CACHE_BUDGET)return null;
     // The active working set must never evict itself. The budget limits retained
     // history/prefetch; visible ribbons may temporarily exceed it until they leave.
-    const image=bakeArc(event,active,64);
+    const image=bakeArc(event,active,offline?4096:64);
     const entry={image,ready:true,bytes};arcBytes+=bytes;arcImages.set(key,entry);
-    if(fullHeight<=64)entry.promise=Promise.resolve(image);
+    if(offline||fullHeight<=64)entry.promise=Promise.resolve(image);
     else{
       const generation=request,raster=arcRaster(event,active);
       entry.promise=new Promise((resolve,reject)=>{
@@ -319,7 +325,7 @@ window.TopviewPreview={async create(data,parent){
             const started=performance.now();
             for(let chunks=0;chunks<4;chunks++){
               const step=raster.next();
-              if(step.done){entry.image=step.value;resolve(entry.image);if(generation===request&&!playing)draw();return;}
+              if(step.done){entry.image=step.value;resolve(entry.image);if(generation===request&&arcImages.get(key)===entry&&!offline&&!destroyed&&!redrawFrame)redrawFrame=requestAnimationFrame(()=>{redrawFrame=0;if(!destroyed&&generation===request)draw();});return;}
               if(performance.now()-started>=4)break;
             }
             idleTask(refine);
@@ -376,7 +382,7 @@ window.TopviewPreview={async create(data,parent){
     return {ratio,lanes:state.lanes,hidden:state.hidden,viewportWidth,viewportLeft,tw,left,trackLeft,trackWidth,borderLeftWidth,borderRightWidth,top:0,bottom:h*.97};
   }
   let repeatingTrack=null;
-  function drawGround(now,g,w,h){
+  function drawGround(now,g,w,h,root){
     const b=groundCtx,{left,tw,top,bottom}=g,span=data.window_ms;
     if(ground.width!==w||ground.height!==h){ground.width=w;ground.height=h;}
     b.clearRect(0,0,w,h);
@@ -388,7 +394,6 @@ window.TopviewPreview={async create(data,parent){
       c.drawImage(track,cutLeft,0,usable,track.height,0,0,w,period);
       repeatingTrack={track,w,period,stripe};
     }
-    const root=scrollPosition(data.groups[0],now);
     const phase=((root/span*bottom*.85%period)+period)%period;
     // Use one fixed six-lane period. Lane transitions alter only its clip.
     function fill(a,z,opacity){
@@ -410,8 +415,11 @@ window.TopviewPreview={async create(data,parent){
     for(let i=1;i<4;i++)b.drawImage(textures.divider,left+i*tw/4-dividerWidth/2,top,dividerWidth,h-top);
     b.globalAlpha=g.lanes;for(const x of [left,left+tw])b.drawImage(textures.divider,x-dividerWidth/2,top,dividerWidth,h-top);b.globalAlpha=1;
     b.save();b.beginPath();b.rect(0,0,w,bottom);b.clip();b.fillStyle='rgba(120,120,120,0.27450980392156865)';
-    for(const timestamp of data.beatlines||[]){
-      const distance=scrollPosition(data.groups[0],Math.trunc(timestamp))-root;if(distance<0||distance>span)continue;
+    let lo=0,hi=beatlinePositions.length;while(lo<hi){const mid=(lo+hi)>>1;if(beatlinePositions[mid][0]<root)lo=mid+1;else hi=mid;}
+    const first=lo;lo=0;hi=beatlinePositions.length;while(lo<hi){const mid=(lo+hi)>>1;if(beatlinePositions[mid][0]<=root+span)lo=mid+1;else hi=mid;}
+    const selected=beatlinePositions.slice(first,lo).sort((a,b)=>a[1]-b[1]);
+    for(const [linePosition] of selected){
+      const distance=linePosition-root;
       const y=bottom-distance/span*bottom,thickness=(20+distance*26.5/1000)*.01*bottom/(span*.0265),width=tw*(1+g.lanes*.5);
       b.fillRect(left+tw/2-width/2,y-thickness/2,width,thickness);
     }
@@ -425,10 +433,11 @@ window.TopviewPreview={async create(data,parent){
     const now=current()*1000,span=data.window_ms,g=geometry(now),{left,tw,top,bottom}=g;
     const x=value=>left+value*tw;
     const layout=data.material.layout;
-    drawGround(now,g,w,h);
+    const visible=visibleEvents(now),root=visible.origins[0]??scrollPosition(data.groups[0],now);
+    drawGround(now,g,w,h,root);
     ctx.clearRect(0,0,w,h);ctx.fillStyle=data.background_color;ctx.fillRect(0,0,w,h);ctx.globalAlpha=layout.track_opacity;ctx.drawImage(ground,0,0);ctx.globalAlpha=1;
     ctx.save();ctx.beginPath();ctx.rect(g.lanes>0?0:g.viewportLeft,top,g.lanes>0?w:g.viewportWidth,bottom-top);ctx.clip();
-    const ordered=renderOrder(now,g.hidden),commands=ordered.commands;
+    const ordered=renderOrder(now,g,visible),commands=ordered.commands;
     visibleArcKeys=new Set(commands.filter(({event})=>['arc','trace'].includes(event.kind)).map(({event})=>`${event.id}:${Number(highlighted(event,now))}`));trimArcCache();
     for(const {event,start:drawStart,end:drawEnd} of commands){
       const group=data.groups[event.group];
@@ -474,10 +483,11 @@ window.TopviewPreview={async create(data,parent){
       ctx.restore();
     }
     ctx.restore();
-    prefetchArcs(now);
+    if(!offline)prefetchArcs(now);
   }
 
-  await prepareArcWindow();draw();
-  return {sync(seconds){if(destroyed||!Number.isFinite(seconds))return;position=Math.max(0,seconds);draw();},
-    destroy(){destroyed=true;request++;canvas.remove();arcImages.clear();arcHeads.clear();arcConnectors.clear();}};
+  function cancelRedraw(){if(redrawFrame){cancelAnimationFrame(redrawFrame);redrawFrame=0;}}
+  if(!offline){await prepareArcWindow();cancelRedraw();draw();}
+  return {canvas,sync(seconds){if(destroyed||!Number.isFinite(seconds))return;position=offline?seconds:Math.max(0,seconds);cancelRedraw();draw();},
+    destroy(){destroyed=true;request++;cancelRedraw();canvas.remove();arcImages.clear();arcHeads.clear();arcConnectors.clear();}};
 }};

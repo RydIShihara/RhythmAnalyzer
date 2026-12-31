@@ -75,7 +75,7 @@ async function run(stage){
       }
     }
     payload.offset=$('offset').value.trim();payload.volume=Number($('volume').value);
-    for(const key of ['version','a192'])payload[key]=Number($(key).checked);
+    payload.version=Number($('version').checked);
     if(payload.source==='arcaea'&&stage==='prepare')
       await api('/api/song-config',{folder:payload.folder,chart:payload.chart,base_bpm:Number($('base-bpm').value),arc_fragment:$('arc-fragment').value});
     if(!selectionCurrent(snapshot))return;
@@ -93,7 +93,8 @@ function renderTaskDock(job={},percent=null){
   if(job.total)meta.push(`步骤 ${Math.min(job.total,job.completed+1)} / ${job.total}`);
   if(Number.isFinite(job.progress?.remaining)&&!job.overwrite)meta.push('剩余 '+durationLabel(job.progress.remaining));
   $('dock-meta').textContent=meta.join(' · ')||job.folder||$('folder').value;
-  $('dock-percent').textContent=percent===null?'处理中':Math.floor(percent)+'%';
+  const phase=job.progress?.phase;
+  $('dock-percent').textContent=phase==='拼接视频中'?'拼接中':phase||(percent===null?'处理中':Math.floor(percent)+'%');
   track.classList.toggle('indeterminate',percent===null);
   bar.style.width=(percent??0)+'%';
   if(percent===null)track.removeAttribute('aria-valuenow');
@@ -111,18 +112,20 @@ async function poll(snapshot=selectionSnapshot(),notify=true){
   $('job-label').textContent=job.step||'就绪，等待开始';
   if(job.folder)$('job-label').textContent=`${job.folder} · ${job.chart} · ${$('job-label').textContent}`;
   const progress=job.progress,known=progress&&progress.total>0;
+  const phase=state.running?progress?.phase:null;
   const percent=known?Math.min(100,Math.max(0,100*progress.current/progress.total)):null;
   const track=$('progress-bar').parentElement;
   track.classList.toggle('indeterminate',state.running&&!known);
   $('progress-bar').style.width=(job.status==='success'?100:percent??0)+'%';
   if(percent!==null)track.setAttribute('aria-valuenow',Math.round(percent));else track.removeAttribute('aria-valuenow');
   if(state.running)renderTaskDock(job,percent);
-  $('progress-percent').textContent=job.status==='success'?'已完成':job.status==='error'?'执行失败':job.status==='cancelled'?'已停止':percent!==null?`${Math.floor(percent)}%`:state.running?'处理中…':'等待任务';
+  $('progress-percent').textContent=job.status==='success'?'已完成':job.status==='error'?'执行失败':job.status==='cancelled'?'已停止':phase||(percent!==null?`${Math.floor(percent)}%`:state.running?'处理中…':'等待任务');
   $('task-indicator').hidden=!state.running;
-  $('task-indicator').textContent=percent===null?'…':Math.floor(percent)+'%';
+  $('task-indicator').textContent=phase||(percent===null?'…':Math.floor(percent)+'%');
   $('progress-steps').textContent=job.total?`步骤 ${Math.min(job.total,job.completed+(state.running?1:0))} / ${job.total}`:'';
   $('progress-detail').textContent=job.status==='success'?'所有步骤已完成，可以查看输出文件。':job.status==='error'?'请展开详细日志查看错误原因。':job.status==='cancelled'?'任务已停止，可以重新运行。':known?`${Number(progress.current).toLocaleString()} / ${Number(progress.total).toLocaleString()} · 已用 ${durationLabel(progress.elapsed)} · 预计剩余 ${durationLabel(progress.remaining)}`:state.running?'正在准备或计算，请稍候。':'开始任务后显示完成数量、用时和预计剩余时间。';
   if(job.overwrite)$('progress-detail').textContent='等待确认覆盖：'+job.overwrite.files.join('、')+(job.overwrite.seconds_remaining===null?'；必须手动确认。':'；10 秒后自动确认。');
+  else if(phase&&progress.file)$('progress-detail').textContent=progress.file;
   if(job.status==='error')$('log-details').open=true;
   if(job.log_reset||job.logs.length||jobLog.selection!==snapshot.version){
     const lines=job.log_reset?job.logs:jobLog.lines.concat(job.logs);
@@ -137,9 +140,10 @@ async function poll(snapshot=selectionSnapshot(),notify=true){
   if(notify&&wasRunning&&!state.running){
     outputsChanged();
     await artifacts(snapshot);if(!selectionCurrent(snapshot))return;
-    if(!state.finalMode&&!state.dirty)await loadTiming(snapshot);if(!selectionCurrent(snapshot))return;
+    const affectsPreview=!state.finalMode&&(!activePreview?.liveKey||!['compose','topview'].includes(job.stage));
+    if(affectsPreview&&!state.dirty)await loadTiming(snapshot);if(!selectionCurrent(snapshot))return;
     toast(job.status==='success'?'任务完成':job.status==='cancelled'?'任务已停止，重新运行时建议重建输出':'任务失败，请查看日志',job.status==='error');
-    if(!state.finalMode)schedulePreview();
+    if(affectsPreview)invalidatePreview();
   }
   state.lastStatus=job.status;
 }

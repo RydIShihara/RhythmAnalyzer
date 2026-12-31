@@ -1,14 +1,13 @@
 from rhythm_parser.files import file_transaction, atomic_write
 from fractions import Fraction
+from itertools import pairwise
 from rhythm_parser.games.arcaea.aff import note_times
 from rhythm_parser.chart.timing import (
     read_timing, TimingIndex, parse_timing_text, set_timing_metadata, format_fraction,
     canonical_note_start
 )
 from rhythm_parser.chart.rhythm import (
-    display_value, UNIT_PER_QUARTER, UNIT_PER_WHOLE, convert_dotted,
-    entries_from_values, merge_hidden,
-    duration
+    display_value, entries_from_values, merge_hidden
 )
 import json
 from bisect import bisect_left, bisect_right
@@ -27,49 +26,14 @@ def analyze_arcaea(config):
     if not raw_notes:
         raise ValueError('Arcaea 谱面没有可提取的音符，原输出已保留')
     note_value = []
-    filtered_timings = [(timing[0], timing[1] * timing[4]) for timing in timing_info]
     unique_note_times = [raw_notes[0]]
     for index in range(1, len(raw_notes)):
         if raw_notes[index][0] - unique_note_times[-1][0] > 5:
             unique_note_times.append(raw_notes[index])
 
-    if timing_document.measure_start is not None:
-        timeline = TimingIndex(timing_info)
-        positions = [timeline.beat_at_ms(time) for time, _ in unique_note_times]
-        intervals = ((positions[index]-positions[index-1])/4 for index in range(1, len(positions)))
-    else:
-        def legacy_intervals():
-            timing_index = 0
-            for index in range(1, len(unique_note_times)):
-                current_time = unique_note_times[index][0]
-                previous_time = unique_note_times[index-1][0]
-                while (timing_index+1 < len(filtered_timings)
-                       and previous_time >= filtered_timings[timing_index+1][0]):
-                    timing_index += 1
-                interval_beats = 0
-                segment_index = timing_index
-                while segment_index < len(filtered_timings):
-                    timing = filtered_timings[segment_index]
-                    bpm = timing[1]
-                    start_time = timing[0]
-                    next_start = (filtered_timings[segment_index+1][0]
-                                  if segment_index+1 < len(filtered_timings) else current_time)
-                    end_time = next_start
-                    if previous_time >= end_time:
-                        segment_index += 1
-                        continue
-                    if previous_time >= start_time:
-                        start_time = previous_time
-                    if end_time > current_time:
-                        end_time = current_time
-                    if start_time >= current_time:
-                        break
-                    interval_beats += (end_time-start_time)/(240000/bpm)
-                    if next_start >= current_time:
-                        break
-                    segment_index += 1
-                yield interval_beats
-        intervals = legacy_intervals()
+    timeline = TimingIndex(timing_info)
+    positions = (timeline.beat_at_ms(time) for time, _ in unique_note_times)
+    intervals = ((right-left)/4 for left,right in pairwise(positions))
     for index, interval in enumerate(intervals, 1):
         value = processed_fraction(interval)
         is_marked = unique_note_times[index-1][1]

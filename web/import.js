@@ -31,7 +31,7 @@ window.ChartImport=(()=>{
     };
     let result=await send();
     if(result.data.code==='stale-token'){
-      WorkbenchUI.token=(await api('/api/state')).token;result=await send();
+      WorkbenchUI.token=(await api('/api/state?summary=1')).token;result=await send();
     }
     if(!result.ok)throw new Error(result.data.error||'压缩包导入失败');
     return result.data;

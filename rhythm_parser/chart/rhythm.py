@@ -6,6 +6,7 @@ from fractions import Fraction
 from pathlib import Path
 from functools import lru_cache
 
+@lru_cache(maxsize=1024)
 def note_markers(value):
     value = str(value).strip()
     dashed = value.endswith('!')
@@ -24,6 +25,12 @@ def normalize_value(value):
     return ('@' if grace == 'after' else '') + convert_dotted(base) + ('@' if grace == 'before' else '') + ('!' if dashed else '')
 
 
+def preserve_markers(value, previous):
+    _, kind, dashed = note_markers(previous)
+    return ('@' if kind == 'after' else '') + value + ('@' if kind == 'before' else '') + ('!' if dashed else '')
+
+
+@lru_cache(maxsize=1024)
 def duration(value):
     value, _, _ = note_markers(value)
     if value == '-':
@@ -145,6 +152,7 @@ def save_entries(path, entries):
     text = json.dumps(compact, ensure_ascii=False)
     path = Path(path)
     atomic_write(path, text)
+    return compact
 
 
 def stacked_beats(entries, start):
@@ -154,23 +162,6 @@ def stacked_beats(entries, start):
         beats.append(float(current))
         current += duration(entry.get('base_value', entry['value']))
     return beats
-
-
-UNIT_PER_QUARTER = 16
-
-
-UNIT_PER_WHOLE = 128
-
-
-def tuplet_number(value):
-    """Recognize odd tuplets only; powers of two are ordinary note values."""
-    value = Fraction(str(value)) * 2
-    if value.denominator != 1 or value <= 0:
-        return 1
-    number = value.numerator
-    while number % 2 == 0:
-        number //= 2
-    return number
 
 
 def convert_dotted(value):
@@ -193,6 +184,7 @@ def convert_dotted(value):
     return value
 
 
+@lru_cache(maxsize=1024)
 def grid_note_values(beats, source):
     if beats is None or beats <= 0:
         return ()
@@ -247,20 +239,6 @@ def duration_metadata(timeline, start_ms, milliseconds, source, *, end_ms=None):
             'duration_choices': nearby_note_values(beats, milliseconds, source)}
 
 
-def visible_source_duration(entries, index):
-    """Measure to the next displayed onset, skipping hidden source notes."""
-    entry = entries[index]
-    start = entry.get('source_ms')
-    fallback = entry.get('source_duration_ms')
-    if start is None or not entry.get('visible', True):
-        return fallback
-    for following_index in range(index+1, len(entries)):
-        following = entries[following_index]
-        if following.get('visible', True) and following.get('source_ms') is not None:
-            return max(0, following['source_ms']-start)
-    return fallback
-
-
 def visible_source_durations(entries):
     """Return visible-source durations with one reverse pass over entries."""
     result = [None] * len(entries)
@@ -277,6 +255,7 @@ def visible_source_durations(entries):
     return result
 
 
+@lru_cache(maxsize=1024)
 def source_note_value(beats, source):
     """Use the actual source analyzer, including its quantization rules."""
     if beats is None or beats <= 0:
@@ -284,13 +263,12 @@ def source_note_value(beats, source):
     if source == 'arcaea':
         from rhythm_parser.games.arcaea.analysis import processed_fraction
         return display_value(processed_fraction(float(beats)/4))
-    from rhythm_parser.games.phigros.analysis import analyze_segment
+    from rhythm_parser.games.phigros.quantization import single_interval_tick
     ticks = (Fraction(str(beats))*32).limit_denominator(1000)
-    return convert_dotted(analyze_segment([Fraction(0), ticks])[0])
+    return convert_dotted(str(Fraction(128) / single_interval_tick(ticks)))
 
 
 def display_value(duration):
     """Use the same dotted notation in formal analysis and candidates."""
     return convert_dotted(str(duration))
-
 

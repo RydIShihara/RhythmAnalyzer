@@ -5,9 +5,6 @@ from pathlib import Path
 import re
 import math
 from bisect import bisect_right, bisect_left
-from rhythm_parser.files import atomic_write
-
-
 def match_time(sorted_times, value, tolerance=3):
     """Return the first timestamp inside the inclusive matching window."""
     index = bisect_left(sorted_times, value-tolerance)
@@ -99,17 +96,6 @@ def canonical_note_start(document, *, start=None):
     return set_timing_metadata(text, {'note_start':value})
 
 
-def set_measure_start(path, start):
-    """Set the measure origin to the first note's time in milliseconds."""
-    path = Path(path)
-    if not path.exists():
-        return False
-    document = read_timing(path)
-    text = set_timing_metadata(document.text, {'measure_start': str(int(start))})
-    atomic_write(path, text)
-    return True
-
-
 def read_timing(path, *, infer_note_value=False):
     """Read the timing document; denominator inference is used by the AFF analyzer."""
     path = Path(path)
@@ -175,7 +161,7 @@ def parse_timing_text(text, path='<timing>', *, infer_note_value=False):
                 raise ValueError('小节长度、拍号分母和倍率必须为正数')
             if position.startswith(':'):
                 basis = events or [TimingEvent(0,bpm,length,note_value,speed)]
-                clock = TimeMap(basis,{})
+                clock = TimeMap(basis)
                 timestamp = clock.milliseconds(clock.quarter(0)+Fraction(position[1:]))
             elif ':' in position:
                 basis = events or [TimingEvent(0,bpm,length,note_value,speed)]
@@ -190,12 +176,12 @@ def parse_timing_text(text, path='<timing>', *, infer_note_value=False):
     if not events:
         raise ValueError(f'{path}: 没有 timing 记录')
     if note_start_position is not None and note_start_position.startswith(':'):
-        clock = TimeMap(events,{})
+        clock = TimeMap(events)
         metadata['start'] = clock.milliseconds(clock.quarter(metadata['measure_start'] or 0)+Fraction(note_start_position[1:]))
     elif note_start_position is not None and ':' in note_start_position:
         metadata['start'] = PositionMap(events,{'measure_start':metadata['measure_start'] or 0}).resolve(note_start_position)
     if offset_position.startswith(':'):
-        clock = TimeMap(events,{})
+        clock = TimeMap(events)
         metadata['offset'] = clock.milliseconds(clock.quarter(0)+Fraction(offset_position[1:]))
     if any(':' in event.position for event in events):
         final_map = PositionMap(events,metadata)
@@ -260,17 +246,12 @@ class TimingIndex:
         self.events = tuple(tuple(event) for event in timings)
         self.starts = tuple(event[0] for event in self.events)
         first = self.events[0]
-        self.rates = tuple(event[1] / 60000 * event[4] for event in self.events)
         beats = [first[0] / 1000 * first[1] / 60 * first[4]]
         for index in range(1, len(self.events)):
             previous = self.events[index-1]
             beats.append(beats[-1] + (self.starts[index]-self.starts[index-1]) / 1000
                          * previous[1] / 60 * previous[4])
         self.beats = tuple(beats)
-
-    def event_at_ms(self, timestamp_ms):
-        time = float(timestamp_ms)
-        return self.events[max(0, bisect_right(self.starts, time)-1)]
 
     def beat_at_ms(self, timestamp_ms):
         time = float(timestamp_ms)
@@ -290,29 +271,7 @@ class TimingIndex:
         return self.starts[index] + (beat-self.beats[index]) * 60000 / event[1] / event[4]
 
 
-def beat_at_ms(timings, timestamp_ms):
-    """Integrate the display tempo map from music time 0, excluding intro frames."""
-    return TimingIndex(timings).beat_at_ms(timestamp_ms)
-
-
-def beat_to_ms(timings):
-    """Build an inverse lookup for a timeline with positive display tempos."""
-    index = TimingIndex(timings)
-    return index.ms_at_beat
-
-
-def ms_at_beat(timings, beat):
-    """Inverse of beat_at_ms for positive display tempos."""
-    return TimingIndex(timings).ms_at_beat(beat)
-
-
 FIRST_BEAT_GRID = Fraction(1, 48)
-
-
-def measure_number(positions, first_coordinate, coordinate, anchor=None):
-    """Number the bar containing the first displayed onset as bar one."""
-    base = bisect_right(positions, (first_coordinate if anchor is None else anchor) + 1e-6)
-    return max(0, bisect_right(positions, coordinate + 1e-6) - base + 1)
 
 
 def first_note_beat_for_start(document, start=None, timeline=None):
@@ -334,7 +293,6 @@ def config_first_note_beat(config):
         return None
     value = Fraction(str(config.first_note_beat))
     return value - 1
-    return value
 
 
 def chart_first_note_beat(config, document=None, timeline=None):
@@ -398,7 +356,7 @@ def beat_position(text):
 
 
 class TimeMap:
-    def __init__(self, events, metadata):
+    def __init__(self, events):
         if not events:
             raise ValueError('定位需要至少一条 timing')
         self.events = events
@@ -419,7 +377,7 @@ class TimeMap:
 
 class PositionMap(TimeMap):
     def __init__(self, events, metadata):
-        super().__init__(events, metadata)
+        super().__init__(events)
         explicit = metadata.get('measure_start')
         if explicit is not None:
             self.anchor = self.quarter(F(explicit))
@@ -529,7 +487,7 @@ def resolve_measure_start(raw, text, *, origin=0):
         raise ValueError('定位需要至少一条 timing')
     if not events or events[0].timestamp_ms > 0:
         events.insert(0,replace(initial,timestamp_ms=0))
-    clock = TimeMap(events,{})
+    clock = TimeMap(events)
     if any(rate<=0 for rate in clock.rates):
         raise ValueError('BPM 和倍率必须为正数')
     if beat is not None:
@@ -542,7 +500,7 @@ def convert_measure_start(text, target, *, field='measure_start'):
     timestamp = {'measure_start':document.measure_start,'note_start':document.start,'offset':document.offset}[field]
     if timestamp is None:
         raise ValueError('请先填写起点')
-    clock = TimeMap(document.raw_events,{})
+    clock = TimeMap(document.raw_events)
     timestamp = F(timestamp)
     if target == 'beat':
         if field=='note_start':
@@ -615,7 +573,7 @@ def change_measure_start(text, value, *, field='measure_start'):
         lines.insert(0, field+'='+raw)
     if field=='note_start' and ':' in raw and before.measure_start is None:
         old_map = PositionMap(before.raw_events,metadata_of(before))
-        old_clock = TimeMap(before.raw_events,{})
+        old_clock = TimeMap(before.raw_events)
         lines.insert(0,'measure_start=:'+str(old_map.anchor-old_clock.quarter(0)))
     preserve_note = field=='measure_start' and ':' in (before.note_start_position or '')
     if preserve_note:
@@ -653,7 +611,7 @@ def change_measure_start(text, value, *, field='measure_start'):
         replace_position(index, str(-rounded if timestamp<0 else rounded))
         fallback.append(index+1)
     if preserve_note:
-        clock = TimeMap(numeric.raw_events,{})
+        clock = TimeMap(numeric.raw_events)
         timestamp = F(before.start)
         rounded = (abs(timestamp)+F(1,2))//1
         note_value = str(-rounded if timestamp<0 else rounded)
@@ -720,5 +678,4 @@ def measure_line_preview(event):
                 accents=[float(value) for value in accents if 0 <= value < length],
                 beats_auto='beats' not in rules, accents_auto='accents' not in rules,
                 muted='beats' not in rules and event.note_value / event.speed >= 8)
-
 

@@ -57,11 +57,12 @@ window.CoverPanel=(()=>{
       level.oninput=scheduleSave;
     }
     const clipBox=el('section',null);clipBox.className='cover-clip';el('h3','选择封面中的节奏条画面',clipBox);
-    const video=el('video',null,clipBox);video.controls=true;video.preload='auto';video.playsInline=true;video.setAttribute('aria-label','节奏视频截取预览');
+    const video=el('video',null,clipBox);video.preload='auto';video.playsInline=true;video.setAttribute('aria-label','节奏视频截取预览');
+    const {controls,play,seek,speed,updateTime}=WorkbenchUI.playbackBar(clipBox,0,true);
     const clipControls=el('div',null,clipBox);clipControls.className='cover-clip-controls';
     function clipField(text,value){return WorkbenchUI.numberField(clipControls,text,value);}
     const seconds=clipField('截取：第几秒',data.options.strip_seconds),frame=clipField('该秒内第几帧',data.options.strip_frame),rate=el('span','',clipControls);
-    const previous=el('button','上一帧',clipControls),next=el('button','下一帧',clipControls),choose=el('button','选中当前画面',clipControls);
+    const choose=el('button','选中当前画面',clipControls);
     const actual=el('p','',clipBox);actual.className='hint';
     const actions=el('div',null);actions.className='button-row';
     const upload=el('button','导入共享背景',actions),file=el('input',null,actions);file.type='file';file.accept='image/png,image/jpeg,image/webp';file.hidden=true;upload.onclick=()=>file.click();
@@ -73,6 +74,10 @@ window.CoverPanel=(()=>{
     const results=el('div',null);results.className='cover-results';
     function info(){return data.videos.find(item=>item.chart===Number(source.value));}
     function fps(){return 60;}
+    function currentFrame(){
+      const last=Math.max(0,Math.ceil((info()?.duration||0)*fps()-1e-4)-1);
+      return Math.min(last,Math.floor(video.currentTime*fps()+1e-4));
+    }
     function selectedIndex(){return Number(seconds.value)*fps()+Number(frame.value);}
     function payload(){return {...selection,source:data.source,title:title.value,side:side.value,background:background.value,video_chart:Number(source.value)||selection.chart,
       strip_seconds:Number(seconds.value),strip_frame:Number(frame.value),
@@ -85,22 +90,42 @@ window.CoverPanel=(()=>{
     }
     function scheduleSave(){clearTimeout(saveTimer);saveLabel.textContent='正在保存设置…';saveTimer=setTimeout(()=>persist().catch(()=>{}),450);}
     function setIndex(index,save=true){
-      index=Math.max(0,Math.min(Math.max(0,Math.ceil((info()?.duration||0)*fps())-1),Math.round(index)));
-      const pair=WorkbenchUI.frameParts(index);seconds.value=pair.seconds;frame.value=pair.frame;video.pause();video.currentTime=index/fps();if(save)scheduleSave();
+      const item=info();
+      if(!item)return;
+      index=Math.max(0,Math.min(Math.max(0,Math.ceil(item.duration*fps()-1e-4)-1),Math.round(index)));
+      const pair=WorkbenchUI.frameParts(index);seconds.value=pair.seconds;frame.value=pair.frame;
+      video.pause();
+      video.currentTime=Math.min(WorkbenchUI.frameSampleTime(index),(index/fps()+item.duration)/2);
+      if(save)scheduleSave();
     }
-    function loadVideo(){const item=info();video.hidden=!item;rate.textContent=fps()+' fps';frame.max=fps()-1;
-      if(item){video.src=item.url;video.load();}setBusy(false);}
-    video.onloadedmetadata=()=>setIndex(selectedIndex(),false);
-    video.ontimeupdate=()=>{const count=Math.round(video.currentTime*fps());actual.textContent='当前画面：'+Math.floor(count/fps())+' 秒 '+count%fps()+' 帧';};
-    video.onpause=()=>{if(busy)return;const count=Math.round(video.currentTime*fps());seconds.value=Math.floor(count/fps());frame.value=count%fps();scheduleSave();};
-    video.onseeked=()=>{if(!video.paused||busy)return;const count=Math.round(video.currentTime*fps());seconds.value=Math.floor(count/fps());frame.value=count%fps();scheduleSave();};
+    function loadVideo(){const item=info();controls.hidden=video.hidden=!item;rate.textContent=fps()+' fps';frame.max=fps()-1;
+      if(item){seek.max=item.duration;updateTime(0,item.duration);video.src=item.url;video.load();}setBusy(false);}
+    video.onloadedmetadata=()=>{video.playbackRate=Number(speed.value);setIndex(selectedIndex(),false);};
+    video.ontimeupdate=()=>{
+      updateTime(video.currentTime,info()?.duration||0);
+      const count=currentFrame();
+      actual.textContent='当前画面：'+Math.floor(count/fps())+' 秒 '+count%fps()+' 帧';
+    };
+    video.onplay=()=>{play.textContent='暂停';};
+    video.addEventListener('pause',()=>{play.textContent='播放';});
+    video.onemptied=()=>{play.textContent='播放';};
+    play.onclick=()=>current?.toggle();
+    speed.onchange=()=>{video.playbackRate=Number(speed.value);};
+    seek.oninput=()=>{if(info())setIndex(Number(seek.value)*fps());};
+    video.onpause=()=>{
+      if(!video.paused||video.seeking||busy||video.readyState<1)return;
+      const count=currentFrame();
+      seconds.value=Math.floor(count/fps());frame.value=count%fps();scheduleSave();
+    };
     for(const input of [seconds,frame])input.onchange=()=>{if(!Number.isInteger(Number(input.value))||Number(input.value)<0){status.textContent='秒和帧请填写非负整数';return;}setIndex(selectedIndex());};
-    previous.onclick=()=>setIndex(selectedIndex()-1);next.onclick=()=>setIndex(selectedIndex()+1);
-    choose.onclick=()=>setIndex(video.currentTime*fps());
+    controls.step=delta=>{
+      if(!busy&&info())setIndex((video.paused?selectedIndex():currentFrame())+delta);
+    };
+    choose.onclick=()=>setIndex(currentFrame());
     source.onchange=()=>{seconds.value=0;frame.value=0;loadVideo();scheduleSave();};
     background.onchange=()=>{showBackground();setBusy(false);scheduleSave();};title.oninput=()=>{updateWikiLink();scheduleSave();};side.onchange=scheduleSave;
-    function setBusy(value){busy=value;close.disabled=upload.disabled=value;for(const input of [title,side,background,source,seconds,frame,difficultyBox,previous,next,choose,wikiKind,wikiPaste])input.disabled=value;
-      preview.disabled=generate.disabled=value||!data.jacket||!data.ready||(data.source!=='phi'&&!background.value);video.controls=!value;}
+    function setBusy(value){busy=value;close.disabled=upload.disabled=value;for(const input of [title,side,background,source,seconds,frame,difficultyBox,choose,wikiKind,wikiPaste,...controls.children])input.disabled=value;
+      preview.disabled=generate.disabled=value||!data.jacket||!data.ready||(data.source!=='phi'&&!background.value);}
     function readImage(file){
       if(file.size>16*1024*1024)throw new Error('图片不能超过 16 MiB');
       return new Promise((resolve,reject)=>{

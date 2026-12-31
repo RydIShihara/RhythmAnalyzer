@@ -10,9 +10,14 @@ window.CompositionPlayer=(()=>{
     const pick=el('button','选择谱面预览',tools),file=el('input',null,tools);file.type='file';file.accept='.mp4,.mov,.webm,.mkv';file.hidden=true;pick.onclick=()=>file.click();
     const save=el('button','保存对轴',tools),exportButton=el('button','合成最终视频',tools);exportButton.className='primary';
     const returnButton=el('button','返回即时预览',tools);returnButton.onclick=options.onBack;
-    const controls=el('div',null,shell);controls.className='player-controls';
-    const play=el('button','播放',controls),back=el('button','上一帧',controls),next=el('button','下一帧',controls),seek=el('input',null,controls);seek.type='range';seek.min=0;seek.step=1/60;seek.value=0;
-    const clock=el('span','',controls),first=el('button','跳到首音',controls);
+    const {controls,play,seek,speed,updateTime}=WorkbenchUI.playbackBar(shell,0,true);
+    canvas.after(controls);
+    const first=el('button','跳到首音',tools);
+    let playbackRate=1;
+    speed.onchange=()=>{
+      playbackRate=Number(speed.value);
+      for(const item of Object.values(videos))item.playbackRate=playbackRate;
+    };
     const grid=el('div',null,shell);grid.className='composition-axes';
     const status=el('p','',tools),hint=el('p','三路均以各自视频中的首音位置对齐。秒、帧从 0 开始；逐帧按钮调整该视频首音位置。对轴保存到曲目 config.txt 的 alignment_'+options.chart+'。',shell);hint.className='hint';
     status.setAttribute('role','status');status.style.flexBasis='100%';
@@ -77,17 +82,23 @@ window.CompositionPlayer=(()=>{
       const items={...data.media};if(videoInfo)items.preview=videoInfo;
       const keys=Object.keys(items),start=Math.max(...keys.map(kind=>-value(kind))),end=Math.min(...keys.map(kind=>items[kind].duration-value(kind)));
       timeline={start,end,duration:Math.max(0,end-start)};position=Math.max(0,Math.min(position,timeline.duration));seek.max=timeline.duration;
-      play.disabled=loading||!videoInfo||!timeline.duration;save.disabled=exportButton.disabled=play.disabled;
+      play.disabled=loading||!timeline.duration;
+      save.disabled=exportButton.disabled=play.disabled||!videoInfo;
     }
     function updateFields(kind){
       axes[kind].frame=Math.round(axes[kind].frame);
       if(axes[kind].frame>=60){axes[kind].seconds++;axes[kind].frame=0;}
       inputs[kind].seconds.value=axes[kind].seconds;inputs[kind].frame.value=axes[kind].frame;inputs[kind].rate.textContent='60 fps';
       inputs[kind].frame.max=60-1;}
-    function seekVideos(){
+    function seekVideos(sampleFrame=true){
       if(!timeline)return;
       for(const [kind,item] of Object.entries(videos)){
-        const target=Math.max(0,Math.min(item.duration||Infinity,timeline.start+position+value(kind)));
+        const time=Math.max(0,timeline.start+position+value(kind));
+        const duration=item.duration||Infinity;
+        const frameIndex=Math.floor(time*60+1e-6);
+        const target=sampleFrame&&time<duration
+          ?Math.min(WorkbenchUI.frameSampleTime(frameIndex),(frameIndex/60+duration)/2)
+          :Math.min(time,duration);
         if(Number.isFinite(target)&&Math.abs(item.currentTime-target)>.0001)item.currentTime=target;
       }
       seek.value=position;queueDraw();
@@ -96,7 +107,7 @@ window.CompositionPlayer=(()=>{
     function pause(){
       if(playing)position=current();playing=false;buffering=false;version++;clearTimeout(bufferTimer);cancelAnimationFrame(raf);
       for(const cancel of [...pendingWaits])cancel();
-      for(const item of Object.values(videos)){item.pause();item.playbackRate=1;}
+      for(const item of Object.values(videos))item.pause();
       play.textContent='播放';
     }
     function bounds(){
@@ -115,7 +126,7 @@ window.CompositionPlayer=(()=>{
     }
     function draw(){
       if(destroyed)return;
-      if(playing){position=Math.max(0,Math.min(current(),timeline.duration));seek.value=position;}
+      if(playing)position=Math.max(0,Math.min(current(),timeline.duration));
       const now=performance.now();
       for(const [kind,item] of Object.entries(videos)){
         const frame=frames[kind];
@@ -128,7 +139,7 @@ window.CompositionPlayer=(()=>{
         if(frame.fallbackFrame===decoded&&frame.ready)continue;
         frame.fallbackFrame=decoded;capture(kind,item,item.currentTime);
       }
-      clock.textContent=`${position.toFixed(3)} / ${(timeline?.duration||0).toFixed(3)} 秒`;
+      updateTime(position,timeline.duration);
       if(!dirty)return;dirty=false;
       const topFrame=frames.topview?.ready?frames.topview.canvas:null,previewFrame=frames.preview?.ready?frames.preview.canvas:null,rhythmFrame=frames.rhythm?.ready?frames.rhythm.canvas:null;
       const g=bounds();ctx.fillStyle=data.background;ctx.fillRect(0,0,1920,1080);
@@ -151,13 +162,13 @@ window.CompositionPlayer=(()=>{
           if(item.seeking||item.readyState<2)continue;
           const frame=frames[kind],error=timeline.start+position+value(kind)-item.currentTime;
           // Correct ordinary drift by changing rate, without flushing decoded frames.
-          const rate=Math.abs(error)<=1/60?1:1+Math.max(-.04,Math.min(.04,error*.3));
+          const rate=playbackRate+(Math.abs(error)<=1/60?0:Math.max(-.04,Math.min(.04,error*.3)));
           if(Math.abs(item.playbackRate-rate)>.001)item.playbackRate=rate;
           if(Math.abs(error)<.25){frame.driftSince=0;continue;}
           if(!frame.driftSince)frame.driftSince=now;
           // Seek only for sustained large errors, with a cooldown between attempts.
           if(now-frame.driftSince>=750&&now-frame.lastCorrection>=2000){
-            frame.lastCorrection=now;frame.driftSince=0;item.playbackRate=1;
+            frame.lastCorrection=now;frame.driftSince=0;item.playbackRate=playbackRate;
             item.currentTime=Math.max(0,Math.min(item.duration,timeline.start+position+value(kind)));
           }
         }
@@ -165,15 +176,15 @@ window.CompositionPlayer=(()=>{
       raf=requestAnimationFrame(tick);
     }
     async function resume(){
-      if(!timeline||!videoInfo||loading)return;
+      if(!timeline?.duration||loading)return;
       if(position>=timeline.duration-1/60)position=0;
-      pause();const generation=++version;seekVideos();play.textContent='加载中…';
+      pause();const generation=++version;seekVideos(false);play.textContent='加载中…';
       try{
         await Promise.all(Object.values(videos).map(item=>waitFor(item,'seeked',()=>!item.seeking)));
         if(destroyed||generation!==version)return;
         await Promise.all(Object.values(videos).map(item=>waitFor(item,'canplay',()=>item.readyState>=3)));
         if(destroyed||generation!==version)return;
-        await Promise.all(Object.values(videos).map(item=>item.play()));
+        await Promise.all(Object.values(videos).map(item=>{item.playbackRate=playbackRate;return item.play();}));
         if(destroyed||generation!==version){if(destroyed||(!playing&&play.textContent!=='加载中…'))for(const item of Object.values(videos))item.pause();return;}
         for(const frame of Object.values(frames)){frame.driftSince=0;frame.lastCorrection=performance.now();}
         lastSync=0;playing=true;play.textContent='暂停';tick();
@@ -202,7 +213,13 @@ window.CompositionPlayer=(()=>{
         Object.assign(axes[kind],WorkbenchUI.frameParts(Math.round(value(kind)*60)+direction));updateFields(kind);change();};}
     }
     seek.oninput=()=>{pause();position=Number(seek.value);seekVideos();};play.onclick=toggle;
-    for(const [button,delta] of [[back,-1],[next,1]])button.onclick=()=>{pause();position=Math.max(0,Math.min(timeline.duration,position+delta/60));seekVideos();};
+    controls.step=delta=>{
+      if(play.disabled)return;
+      pause();
+      const last=Math.max(0,Math.ceil(timeline.duration*60-1e-6)-1);
+      position=Math.max(0,Math.min(last,Math.floor(position*60+1e-6)+delta))/60;
+      seekVideos();
+    };
     first.onclick=()=>{pause();position=Math.max(0,Math.min(timeline.duration,-timeline.start));seekVideos();};
     save.onclick=async()=>{try{pause();await options.api('/api/composition-axis',{...options.selection,...payload()});options.onSaved?.();message('已保存至 config.txt 的 alignment_'+options.chart);}catch(error){message(error.message);}};
     exportButton.onclick=async()=>{pause();exportButton.disabled=true;try{await options.export(payload());message('最终视频合成已开始，进度见下方任务进度。');}catch(error){message(error.message);}finally{if(!destroyed)exportButton.disabled=false;}};
@@ -221,7 +238,7 @@ window.CompositionPlayer=(()=>{
     };
     recompute();draw();loading=true;recompute();
     Promise.all([...Object.entries(data.media).map(([kind,item])=>video(kind,item.url)),...(videoInfo?[video('preview',videoInfo.url)]:[])])
-      .then(()=>{if(destroyed)return;loading=false;recompute();seekVideos();message(videoInfo?'已读取谱面配置中的对轴信息。':'请选择谱面预览视频，然后设置三路首音位置。');})
+      .then(()=>{if(destroyed)return;loading=false;recompute();seekVideos();message(videoInfo?'已读取谱面配置中的对轴信息。':'可直接播放已有轨道。导入谱面预览后可保存对轴、合成最终视频。');})
       .catch(error=>{loading=false;message(error.message);});
     return {toggle,destroy(){destroyed=true;pause();cancelAnimationFrame(redrawRaf);for(const frame of Object.values(frames))if(frame.callback!==null)frame.item.cancelVideoFrameCallback(frame.callback);for(const item of nodes){item.removeAttribute('src');item.load();}shell.remove();}};
   }
