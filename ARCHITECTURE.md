@@ -48,6 +48,7 @@ flowchart TD
 | [chart/](rhythm_parser/chart/) | 1,827 | `analysis.py` 组织分析并提交结果，`timing.py` 解析时间轴，`lines.py` 处理分线，`rhythm.py` 处理时值与节奏文件，`editing.py` 绑定来源并执行编辑 |
 | [games/arcaea/](rhythm_parser/games/arcaea/) | 576 | `aff.py` 解析 AFF、预处理、过滤碎蛇、维护对象状态，`analysis.py` 处理分数时值 |
 | [games/phigros/](rhythm_parser/games/phigros/) | 1,769 | `phi.py` 转换和读写处理谱，`quantization.py` 量化原生时间，`analysis.py` 拟合并映射到 Timing，`insertion.py` 规划显隐及局部重拟合 |
+| [games/maimai/](rhythm_parser/games/maimai/) | 992 | `simai.py` 读取曲包字段和音符，`sweeps.py` 判断扫键起点，`mai.py` 读写处理谱，时值由 `chart/analysis.py` 按原始拍距生成 |
 | [render/](rhythm_parser/render/) 直属 | 1,444 | `strip.py` 生成滚动场景，`glyphs.py` 提供离线图元键，`media.py` 媒体探测和渲染版本，`audio.py` 打击音，`video.py` 滚动视频，`canvas.py` 管理 Node 和 FFmpeg 子进程，`composition.py` 最终合成，`cover.py` 封面 |
 | [render/topview/](rhythm_parser/render/topview/) | 699 | `geometry.py` 滚动、曲线、可见范围和遮挡顺序，`materials.py` 皮肤与纹理资源，`renderer.py` 解析原始 AFF 并生成场景和视频 |
 
@@ -80,12 +81,12 @@ flowchart TD
 
 ## 3. 一张谱面在磁盘上有哪些文件
 
-以下以 `charts/<曲目目录>/` 为基准，`N` 表示难度编号 2、3 或 4。根目录的 [config.txt](config.txt) 提供工作台默认值。每首歌另有一份 `config.txt`，同一曲目的多个难度共享文件，按键名区分难度。
+以下以 `charts/<曲目目录>/` 为基准，`N` 表示难度编号。Arcaea 与 Phigros 沿用 2、3、4，舞萌按 `&inote_N` 取 1 至 7 中实际有谱的编号。根目录的 [config.txt](config.txt) 提供工作台默认值。每首歌另有一份 `config.txt`，同一曲目的多个难度共享文件，按键名区分难度。
 
 | 文件 | 写入者及用途 |
 |---|---|
-| `N.aff` 或 `N.json`、`base.ogg/mp3/wav` | 导入的原谱和原曲。Arcaea 俯视读取原始 AFF |
-| `Np.aff` 或 `Np.phi` | 处理谱。节奏分析、候选和虚实编辑使用的来源 |
+| `N.aff`、`N.json` 或 `maidata.txt`，`base.ogg/mp3/wav` | 导入的原谱和原曲。Arcaea 俯视读取原始 AFF |
+| `Np.aff`、`Np.phi` 或 `Np.mai` | 处理谱。节奏分析、候选和虚实编辑使用的来源 |
 | `timing_N.txt` | 起始位置、偏移、速度变化和节奏起拍调整等，解析后得到 `TimingDocument` |
 | `rhythm_N.txt` | 有顺序的时值列表。拍位由起拍和累计时值计算 |
 | `config.txt` | 曲名、曲目选项、`source_references_N` 来源映射、`phi_fallback_N` 兜底网格、`rhythm_render_N` 视频记录等 |
@@ -97,12 +98,14 @@ flowchart TD
 
 **时间坐标。** `TimingIndex` 提供毫秒与拍位的双向换算。Phigros 每四分拍有 32 个原生单位，映射时还要处理偏移。网页滚动事件的四列依次为起始毫秒、BPM、倍率、累计拍位。节奏条每拍 48 个逻辑单位，绘制倍率为 6。倚音显示坐标与实际起拍分开保存。
 
+舞萌的 Simai 解析与扫键规则参考 [maimai-rhythm-analysis](https://github.com/ljs32423/maimai-rhythm-analysis/tree/1f4704e86096fcbd9a5108cf369d165d235fa9f9/mra)。`web/strip.js` 在浏览器与 Node.js 共用外圈标记。运行 `python -m unittest discover -s tests` 可用自建短谱验证导入、变速、编辑和重建。
+
 ## 4. 服务端入口与任务执行
 
 | 工作 | 主要接口 | 核心代码 |
 |---|---|---|
 | 选曲、配置、输出状态 | `GET /api/state`、`/api/song-config`、`/api/completed-steps`、`/api/artifacts` | `workbench/web.py`、`artifacts.py`、`config.py` |
-| 导入 | `POST /api/import/arc`、`GET/POST /api/import/phi` | `workbench/chart_import.py` |
+| 导入 | `POST /api/import/arc`、`GET/POST /api/import/phi`、`POST /api/import/maimai` | `workbench/chart_import.py` |
 | 后台任务 | `POST /api/run`、`GET /api/job`、`POST /api/overwrite`、`POST /api/cancel` | `workbench/jobs.py`、`pipeline.py` |
 | Timing | `GET/POST /api/timing`、`POST /api/validate`、`/api/timing-position`、`/api/measure-start` | `chart/timing.py`、`workbench/timing_save.py` |
 | 小节分线与滚动预览 | `POST /api/preview` 预览分线，`POST /api/live-preview` 构建滚动数据 | `workbench/web.py`、`workbench/preview.py` |
@@ -110,13 +113,13 @@ flowchart TD
 | 俯视、合成、封面 | `GET /api/topview`、`/api/composition`、`/api/cover`，另有素材和渲染请求 | `render/topview/`、`render/composition.py`、`render/cover.py` |
 | 视频缓存 | `GET /api/video-cache`、`POST /api/video-cache/delete` | `workbench/cache.py` 清点与删除选中的视频缓存 |
 
-`/api/state?summary=1` 只返回曲目、难度、来源和修改时间，多难度默认值留空。选中目录的完整请求负责准确完成步骤和默认难度。`/api/config` 已撤下，浏览器偏好由 `sessionStorage` 与 `localStorage` 管理。
+`/api/state?summary=1` 返回曲目、难度、来源和修改时间，舞萌额外返回难度标签，多难度默认值留空。选中目录的完整请求负责准确完成步骤和默认难度。`/api/config` 已撤下，浏览器偏好由 `sessionStorage` 与 `localStorage` 管理。
 
 ### 任务如何运行
 
 1. `Jobs.start` 读取选择和参数，由 [pipeline.plan](rhythm_parser/workbench/pipeline.py) 将阶段展开为有序动作。调度线程运行 `Jobs.run`。
 2. 每个动作通过 `multiprocessing` 的 `spawn` 启动工作进程，`_worker` 设置任务上下文后调用 `execute_action`。事件队列回传进度与日志，应答队列传递覆盖选择，取消事件通知任务停止。
-3. `prepare` 生成处理谱。`analyze` 调用 `chart/analysis.py` 的 `analyze_arcaea` 或 `analyze_phi`，再由 `commit_analysis` 写入结果。从原谱重建会连同分析一起执行，可能覆盖手工节奏。
+3. `prepare` 生成处理谱。`analyze` 调用 `chart_handlers` 选择的 `analyze_arcaea`、`analyze_phi` 或 `analyze_maimai`，再由 `commit_analysis` 写入结果。从原谱重建会连同分析一起执行，可能覆盖手工节奏。
 4. `video` 阶段先生成打击音，再将滚动和 Arcaea 俯视视频按 900 帧交错排入同一任务池。`render/canvas.py` 按全局 `render_workers` 限制并发，Node 以绝对帧号绘制，FFmpeg 分段编码后按序复制视频流并一次性加入音轨。`topview` 可单独使用同一调度器。`compose` 按保存的对齐信息组合素材并输出最终视频。
 
 ## 5. 预览和编辑如何保持一致
@@ -132,7 +135,7 @@ flowchart TD
 
 ### 显隐更新
 
-Arcaea 以处理谱的原始毫秒时间标识来源，例如 `aff-ms:687`。同一时间的对象共用节奏来源，沿用现有的时间合并规则。旧顺序 ID 在来源签名通过核对后，随持久化绑定迁移。Phigros 使用原生坐标。业务行号只在当前节奏版本内定位行，与来源一起校验。
+Arcaea 以处理谱的原始毫秒时间标识来源，例如 `aff-ms:687`。同一时间的对象共用节奏来源，沿用现有的时间合并规则。旧顺序 ID 在来源签名通过核对后，随持久化绑定迁移。Phigros 使用原生坐标。舞萌以难度和原始四分拍位标识来源，如 `mai:5:3/4`。`TimingDocument.timeline` 保留 Simai 低速段及变速点的毫秒小数，`&first` 只在转换为音频坐标时加一次。业务行号只在当前节奏版本内定位行，与来源一起校验。
 
 工作台最多保留四份交互预览。显隐请求携带 `preview_id` 和节奏版本，服务端核对 Timing、处理谱和配置状态后复用绑定及拟合上下文。在同一响应中返回变化的音符行、击音区间及更新后的候选等字段。两个区间均采用起始位置、删除数量和替换内容。无法复用时返回完整预览，节奏版本冲突仍拒绝写入。播放器沿用已有图元，背景或场景设置变化时重新准备场景。
 
