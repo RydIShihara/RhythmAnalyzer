@@ -68,6 +68,7 @@ async function run(stage){
       const {steps}=await api('/api/completed-steps?'+new URLSearchParams({...current(),source:payload.source,detail:'1'}));
       if(!selectionCurrent(snapshot))return;
       if(steps.prepare!=='missing'||steps.analyze!=='missing'){
+        $('prepare-arc-hint').hidden=payload.source!=='arcaea';
         $('prepare-refilter').hidden=payload.source!=='arcaea'||steps.prepare==='missing';
         const choice=await WorkbenchUI.dialogChoice($('prepare-dialog'));
         if(!['rebuild','refilter'].includes(choice)||!selectionCurrent(snapshot))return;

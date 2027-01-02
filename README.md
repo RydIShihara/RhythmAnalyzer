@@ -25,7 +25,7 @@ rhythm_parser/
   config.py                   配置读取、保存及任务配置
   files.py                    原子写入、事务及路径操作
   chart/                      谱面、时间轴、节奏分析与编辑
-  games/                      Arcaea 与 Phigros 的解析、量化和显隐规则
+  games/                      Arcaea、Phigros 与舞萌的解析、量化和显隐规则
   render/                     节奏直接绘制、音频、视频、俯视与封面
   workbench/
     web.py                    HTTP 服务和接口
@@ -46,12 +46,14 @@ unused/                       历史文件及归档资料
 
 首页的「导入谱面」支持 Arcaea ZIP 压缩包（包括使用 .arc 扩展名的 ZIP）。可批量导入 `曲目ID / 曲目ID_3` 这类无扩展名的配对文件，或各曲目目录下的 OGG 与带难度编号的 AFF。也可以按曲名或曲师搜索 Phigros，自 [Phigros Chart Downloader 使用的资源库](https://swordalt.github.io/phigros-chart-downloader/) 下载音频与 IN（编号 2）、AT（编号 3）谱面。导入的新目录会出现在谱面库里，同名目录自动加编号。
 
+舞萌选择「导入谱面 → 舞萌 · Simai 曲包」，打开 ZIP 或 ZIP 格式的 ADX。每首歌的 `maidata.txt` 和 `track.mp3`、`track.ogg` 或 `track.wav` 放在同一目录，可附 `bg.png` 或 `bg.jpg` 作为曲绘。单曲可以直接放在压缩包根目录，多曲请分目录存放。只列出有音符的难度，处理进度相同时优先选择 MASTER。
+
 每首曲目可在「谱面设置」里填写曲名，或在曲目目录的 `config.txt` 中设置 `song_title=曲名`。封面与 Wiki 查询共用这个名称，旧的 `cover_title` 仍可作为默认值。
 
 Arcaea 的「生成封面」面板可按曲名打开 [Arcaea 中文 Wiki](https://wiki.arcaea.cn/) 搜索页。在 Wiki 右键复制图片后，回到封面面板选择用途，再从剪贴板导入或按 Ctrl+V 粘贴。曲绘和背景分别保存到当前曲目目录的 `cover-jacket.png` 与 `cover-background.png`。已有 `background.jpg` 或 `background.png` 时，「使用当前文件夹背景」也会置顶并默认选中。共享背景仍可从下拉列表选择。
 
 1. 在网页中选择歌曲、难度和谱面类型。
-2. 处理谱面：Arcaea 从 `{chart}.aff` 生成 `{chart}p.aff`；Phigros 从 `{chart}.json` 生成 `{chart}p.phi`。
+2. 点击「处理谱面」。Arcaea 的 `.aff`、Phigros 的 `.json` 和舞萌的 `maidata.txt` 分别生成 `{chart}p.aff`、`{chart}p.phi` 和 `{chart}p.mai`。
 3. 分析节奏，生成 `rhythm_{chart}.txt` 和对应 timing 信息。Timing 编辑器支持毫秒和拍位置，编辑后自动保存。
 4. 在即时预览中播放、调整时值、显隐和虚实。原始文本／可视编辑切换不刷新播放器；内容更新保留播放进度。
 5. 渲染打击音、滚动节奏视频和 Arcaea 俯视视频。打击音混音只读写 `note_N.ogg`（Vorbis）。只有旧版 `note_N.wav` 的谱面需重新生成混音。
@@ -79,6 +81,14 @@ Phigros 使用 `.phi` 处理谱，保存 BPM 组、原生时间单位和音符�
 `rhythm_{chart}.txt` 保存时值字符串列表，`!` 表示虚线。倚音使用 `@`：前缀表示后倚音，后缀表示前倚音。倚音关系允许相邻间隔不超过十六分音符，可叠加。
 
 时值写法统一由 `rhythm_parser/chart/rhythm.py` 规范化。约分后的正分数 `x/3`，只要 `x` 是偶数，就写成 `(x/2).`，例如 `40/3 → 20.`；冗余附点如 `24.` 则化为 `16`。写法变化不改变时长，网页候选使用同一个格式化函数。
+
+## 舞萌节奏解析
+
+选好难度后，依次点击「处理谱面」「分析节奏」。同一组内距首音不超过 5 毫秒的音符共用一个节奏点。滑星按头只响一次，滑动路径与长按尾不额外发声。`&first` 按秒读取，开头有空拍时，小节起点和首音起点会分开显示。拍号默认 4/4，可以在 Timing 编辑器修改。
+
+节奏条用黄圈标多押、橙圈标绝赞、青色内虚线标全为 EX 或触摸的落键、绿圈标扫键起点。可分别开关，点中音符还可以手动修正扫键起点。时值、显隐和标记按难度保存，原谱保持不变。
+
+「渲染素材」生成打击音和滚动节奏视频。要合成带圆盘的成片，在「合成视频」中选择已有的谱面预览视频，按两路首音逐帧对齐，再点击「合成最终视频」。有曲绘和节奏视频时，也可沿用「生成封面」选择最多两个难度。运行依赖与其他谱面相同。
 
 ## Phigros 时值识别
 

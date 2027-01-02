@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 from functools import lru_cache
+from rhythm_parser.config import chart_paths
 
 
 def modification_time(path):
@@ -83,15 +84,23 @@ def output_status(directory, chart, source, config=None):
         return files[name]
 
     music = next((name for name in ('base.ogg', 'base.mp3', 'base.wav') if timestamp(name) is not None), 'base.ogg')
-    original = f'{chart}.{"json" if source == "phi" else "aff"}'
-    extension = 'phi' if source == 'phi' else 'aff'
-    processed = f'{chart}p.{extension}'
+    original, processed = (path.name for path in chart_paths(directory, chart, source))
     rhythm, timing = f'rhythm_{chart}.txt', f'timing_{chart}.txt'
     original_status = check(processed, (original,))
+    if source == 'maimai' and original_status == 'stale':
+        # One maidata.txt contains all difficulties. Only the edited slots need rebuilding.
+        from rhythm_parser.games.maimai.mai import read
+        try:
+            read(directory / processed)
+        except (ValueError, OSError):
+            pass
+        else:
+            original_status = files[processed] = 'current'
     stamp = timestamp(processed)
     rhythm_stamp = timestamp(rhythm)
     changed = stamp is not None and rhythm_stamp is not None and stamp > rhythm_stamp
-    analysis_inputs = (timing,) if source != 'phi' else ()
+    # Simai intervals come from the original beat fractions. Timing edits only affect rendering.
+    analysis_inputs = (timing,) if source == 'arcaea' else ()
     timing_changed = source == 'phi' and phi_timing_changed(directory, chart)
     analyzed = check(rhythm, analysis_inputs, stale=original_status == 'stale' or stamp is None or
         timing_changed or
@@ -124,7 +133,7 @@ def output_status(directory, chart, source, config=None):
 
     steps = dict(prepare=original_status, analyze=analyzed, video=group(video),
                  compose=composed, cover=group(cover))
-    if source == 'phi':
+    if source in ('phi', 'maimai'):
         steps['audio'] = audio_status
     return steps, files
 

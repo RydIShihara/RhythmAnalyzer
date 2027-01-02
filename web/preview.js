@@ -89,6 +89,7 @@ function schedulePreview(delay=450){
 }
 async function livePreview(focus=true){
   clearTimeout(previewTimer);previewTimer=0;
+  if(!activePreview&&maimaiHint())return;
   const topview=$('source').value==='arcaea';
   const key=JSON.stringify(selectionSnapshot());
   const generation=previewGeneration;

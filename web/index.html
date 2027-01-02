@@ -5,7 +5,7 @@
 <aside id="shelf" aria-label="谱面库">
   <div class="brand"><span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10v4m4-9v14m5-17v20m5-15v10m4-7v4"/></svg></span>节奏解析<button id="close-shelf" aria-label="收起谱面库"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
   <label class="searchbox"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 17l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0"/></svg><input id="search" type="search" placeholder="搜索谱面…" aria-label="搜索谱面"></label>
-  <div id="filters" aria-label="筛选游戏" role="group"><button data-game="all" aria-pressed="true">全部</button><button data-game="arcaea" aria-pressed="false">Arcaea</button><button data-game="phi" aria-pressed="false">Phigros</button></div>
+  <div id="filters" aria-label="筛选游戏" role="group"><button data-game="all" aria-pressed="true">全部</button><button data-game="arcaea" aria-pressed="false">Arcaea</button><button data-game="phi" aria-pressed="false">Phigros</button><button data-game="maimai" aria-pressed="false">舞萌</button></div>
   <div class="library-label">
     <span id="library-title">谱面库</span><span id="chart-count"></span>
     <button id="sort-library">最近修改 ↓</button>
@@ -30,7 +30,7 @@
       <label>曲名<input id="song-title" type="text" maxlength="180" placeholder="默认使用文件夹名"></label>
       <label id="render-workers-setting" title="滚动与俯视视频共用的并发上限，每段 15 秒">渲染并行数<select id="render-workers" disabled><option value="0">自动</option></select></label>
       <label>难度编号<select id="chart"><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
-      <label>谱面类型<select id="source"><option value="arcaea">Arcaea · AFF</option><option value="phi">Phigros · JSON</option></select></label>
+      <label>谱面类型<select id="source"><option value="arcaea">Arcaea · AFF</option><option value="phi">Phigros · JSON</option><option value="maimai" disabled>舞萌 · Simai</option></select></label>
 
       <label>音乐音量<input id="volume" type="number" min="0.01" max="2" step="0.05" value="0.7"></label>
       <label id="base-bpm-setting">Base BPM<input id="base-bpm" type="number" min="0.01" step="any"></label>
@@ -48,6 +48,11 @@
   </div>
   <section id="play" class="panel preview-launcher">
     <div class="preview-head"><div><h2>即时预览</h2><p id="preview-description">俯视直接读取原始 AFF，下方滚动预览共用播放控制。</p></div><div class="button-row"><button id="back-live" hidden>返回实时预览</button><button id="show_multi" type="button" aria-pressed="false" hidden>展示多押：关</button><button id="show_flick" type="button" aria-pressed="false" hidden>展示红键：关</button><button id="view-options" hidden aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6m4 0h8M3 17h11m4 0h3"/><circle cx="11" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>俯视设置</button><button id="focus-preview" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V3h6M15 3h6v6M3 15v6h6m6 0h6v-6"/></svg><span>专注预览</span></button></div></div>
+    <div id="mai-options" class="button-row" hidden>
+      <button id="show_break" type="button" aria-pressed="true" title="橙色外圈标记绝赞">绝赞：开</button>
+      <button id="show_ex" type="button" aria-pressed="true" title="青色虚线标记全部为 EX 或触摸的落键">EX / 触摸：开</button>
+      <button id="show_sweep" type="button" aria-pressed="true" title="绿色外圈标记扫键起点，可逐键修正">扫键：开</button>
+    </div>
     <div id="topview-layout" class="topview-layout" hidden>
     <aside id="live-sidebar" class="live-sidebar">
     <div id="player-editing-slot"></div>
@@ -113,14 +118,15 @@
   </form>
 </dialog>
 <dialog id="unsaved-dialog"><h2>Timing 尚未保存</h2><p>保存当前修改后再继续，或放弃这次修改。</p><div class="button-row"><button id="unsaved-cancel">取消</button><button id="unsaved-discard">放弃修改</button><button id="unsaved-save" class="primary">保存并继续</button></div></dialog>
-<dialog id="prepare-dialog" aria-labelledby="prepare-title"><form method="dialog"><h2 id="prepare-title">处理谱面</h2><p>保存碎蛇设置本身不会修改处理谱。放宽阈值不会恢复此前被忽略的音符。</p><div class="prepare-choices"><button value="rebuild"><strong>从原谱重建</strong><span>重新生成处理谱并在同一任务中分析节奏，会覆盖已有时值、显隐、虚线和倚音。要恢复已忽略内容，请选此项。</span></button><button id="prepare-refilter" value="refilter"><strong>只重新过滤现有处理谱</strong><span>只追加忽略碎蛇，保留已有显隐与其他编辑；放宽阈值不会恢复已忽略对象。</span></button></div><p class="hint">单独更新时值可使用上方“分析节奏”。</p><div class="button-row"><button value="cancel" autofocus>取消</button></div></form></dialog>
+<dialog id="prepare-dialog" aria-labelledby="prepare-title"><form method="dialog"><h2 id="prepare-title">处理谱面</h2><p id="prepare-arc-hint">保存碎蛇设置本身不会修改处理谱。放宽阈值不会恢复此前被忽略的音符。</p><div class="prepare-choices"><button value="rebuild"><strong>从原谱重建</strong><span>重新生成处理谱并在同一任务中分析节奏，会覆盖已有时值、显隐、虚线和倚音。要恢复已忽略内容，请选此项。</span></button><button id="prepare-refilter" value="refilter"><strong>只重新过滤现有处理谱</strong><span>只追加忽略碎蛇，保留已有显隐与其他编辑；放宽阈值不会恢复已忽略对象。</span></button></div><p class="hint">单独更新时值可使用上方“分析节奏”。</p><div class="button-row"><button value="cancel" autofocus>取消</button></div></form></dialog>
 <dialog id="confirm-dialog" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-message"></p><div class="button-row"><button value="cancel" autofocus>取消</button><button id="confirm-action" class="primary" value="confirm">确认</button></div></form></dialog>
 <dialog id="import-dialog" aria-labelledby="import-title">
   <h2 id="import-title">导入谱面</h2>
-  <label>来源<select id="import-source"><option value="arc">Arcaea 压缩包</option><option value="phi">Phigros 曲库</option></select></label>
+  <label>来源<select id="import-source"><option value="arc">Arcaea 压缩包</option><option value="phi">Phigros 曲库</option><option value="maimai">舞萌 · Simai 曲包</option></select></label>
   <section id="import-arc">
     <label>选择压缩包<input id="import-file" type="file" accept=".arc,.zip,application/zip"></label>
-    <p>支持无扩展名的音频和难度文件，以及按曲目目录存放的 OGG 和 AFF。</p>
+    <p id="import-maimai-hint" hidden>支持 ZIP 和 ZIP 格式的 ADX。每首歌放在独立文件夹，含 maidata.txt 和 track.mp3、track.ogg 或 track.wav，可附带 bg.png 或 bg.jpg。</p>
+    <p id="import-arc-hint">支持无扩展名的音频和难度文件，以及按曲目目录存放的 OGG 和 AFF。</p>
   </section>
   <section id="import-phi" hidden>
     <form id="import-search"><label>曲名或曲师<input id="import-query" type="search" required maxlength="160"></label><button type="submit">搜索</button></form>

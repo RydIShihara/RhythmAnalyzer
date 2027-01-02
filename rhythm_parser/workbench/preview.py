@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from rhythm_parser.config import load_config
 from rhythm_parser.chart.timing import (
-    parse_timing_text, read_timing, chart_first_note_beat, TimingIndex,
+    parse_timing_text, read_timing, chart_first_note_beat,
     first_note_beat, measure_origin
 )
 from rhythm_parser.chart.editing import (
@@ -119,7 +119,7 @@ def preview_candidates(config, kind, entries, available, omitted, timeline, beat
                 if previous.get('source_ms') is None or following.get('source_ms') is None:
                     raise ValueError('候选缺少来源时间，无法计算拍位')
                 left_duration, right_duration, source_ratio = candidate_split(config, timeline, previous, following, raw)
-                if kind == 'phi':
+                if kind != 'arcaea':
                     insertion_value = value_for_duration(right_duration)
                 beat = source_beats[index-1]+float(left_duration)
         anchor_index = 0 if index == 0 else min(index-1, len(source_entries)-1)
@@ -135,7 +135,7 @@ def preview_candidates(config, kind, entries, available, omitted, timeline, beat
         source_value = candidate_value(item, normal_values, all_values) or ''
         if not source_value and not hidden_drag:
             source_value = source_note_value(actual_beats, kind) or ''
-        value = insertion_value if kind == 'phi' and insertion_value else source_value
+        value = insertion_value if kind != 'arcaea' and insertion_value else source_value
         display_value = (source_value if hidden_drag else value) or ''
         editable.append({**item, 'time': reference, 'beat': beat, 'x': (origin+beat-anchor)*48,
                          'anchor_index': anchor_index,
@@ -149,7 +149,7 @@ def preview_candidates(config, kind, entries, available, omitted, timeline, beat
                          'value': value, 'duration_value': value, 'source_value': source_value,
                          **({'display_value': display_value}
                             if hidden_drag else {}),
-                         'insertion_value': kind == 'phi' and insertion_value is not None,
+                         'insertion_value': kind != 'arcaea' and insertion_value is not None,
                          'color': note_color(display_value or '-'),
                          'delta_ms': float(timeline.ms_at_beat(beat))-reference})
     return editable
@@ -165,8 +165,9 @@ _versions = count(1)
 
 
 def _input_stamp(config):
-    paths = (config.phi_path if config.is_phi else config.aff_path,
-             config.chart_dir / 'config.txt', config.timing_path)
+    paths = (config.processed_path, config.chart_dir / 'config.txt', config.timing_path)
+    if config.is_maimai:
+        paths += (config.original_path,)
     return tuple((st.st_mtime_ns, st.st_size) for st in (p.stat() for p in paths if p.exists()))
 
 
@@ -239,14 +240,14 @@ def live_preview(root, directory, chart, options, payload, job):
 def build_preview(root, directory, chart, options, text=None, *, interactive_notes=False, saved=None, slot=None):
     rhythm = directory / f'rhythm_{chart}.txt'
     if not rhythm.exists():
-        raise ValueError('Please analyze the chart before previewing')
+        raise ValueError('请先依次完成「处理谱面」和「分析节奏」，再预览节奏条')
     rhythm_revision = revision(rhythm)
     if text is None:
         text = (directory / f'timing_{chart}.txt').read_text(encoding='utf-8-sig')
     document = parse_timing_text(text)
-    timeline = TimingIndex(document.display_timings())
-    fit_timings = tuple(document.display_events())
-    config = load_config(root / 'config.txt')
+    config = replace(load_config(root / 'config.txt'), folder=directory.name, chart=chart,
+                     source=options.get('source', 'auto'))
+    timeline = document.timeline(config)
     if document.measure_start is not None or 'first_note_beat' not in options:
         first = chart_first_note_beat(config, document, timeline)
     else:
@@ -283,7 +284,7 @@ def build_preview(root, directory, chart, options, text=None, *, interactive_not
         fallback = configured_fallback(selected_config)
         phi_context = build_context(selected_config, fit_notes, bpm, fallback_grid=fallback,
                                     entries=entries, timeline=timeline, baseline_layout=beats,
-                                    timings=fit_timings, offset=document.offset)
+                                    timings=tuple(document.display_events()), offset=document.offset)
 
         normal_values, all_values = phi_preview_value_maps(
             phi_context['fit'], fit_notes, fallback, slot['all_values'] if previous else None)

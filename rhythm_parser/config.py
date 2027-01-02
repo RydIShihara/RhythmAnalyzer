@@ -10,6 +10,33 @@ from threading import RLock
 
 from rhythm_parser import runtime
 
+
+SOURCES = ('arcaea', 'phi', 'maimai')
+
+
+def source_at(directory, chart):
+    if (directory / 'maidata.txt').is_file():
+        return 'maimai'
+    return 'phi' if (directory / f'{chart}.json').is_file() else 'arcaea'
+
+
+def chart_paths(directory, chart, source):
+    if source == 'maimai':
+        return directory / 'maidata.txt', directory / f'{chart}p.mai'
+    if source == 'phi':
+        return directory / f'{chart}.json', directory / f'{chart}p.phi'
+    return directory / f'{chart}.aff', directory / f'{chart}p.aff'
+
+
+def validate_chart(directory, chart, source=None):
+    if source == 'maimai' or (directory / 'maidata.txt').is_file():
+        from rhythm_parser.games.maimai.simai import summary
+        if source not in (None, 'auto', 'maimai') or chart not in summary(directory):
+            raise ValueError('请选择 maidata.txt 中已有的舞萌难度')
+    elif chart not in (2, 3, 4):
+        raise ValueError('难度编号必须为 2、3 或 4')
+
+
 @dataclass(frozen=True)
 class Config:
     root: Path
@@ -27,15 +54,29 @@ class Config:
     first_note_beat_set: bool = False
     show_multi: int = 0
     show_flick: int = 0
+    show_break: int = 1
+    show_ex: int = 1
+    show_sweep: int = 1
     render_workers: int = 0
 
     @property
     def ring_mask(self):
-        return int(bool(self.show_multi)) | (2 if self.show_flick and self.is_phi else 0)
+        mask = int(bool(self.show_multi))
+        if self.is_maimai:
+            return mask | (4 if self.show_break else 0) | (8 if self.show_ex else 0) | (16 if self.show_sweep else 0)
+        return mask | (2 if self.show_flick and self.is_phi else 0)
+
+    @property
+    def game(self):
+        return self.source if self.source != 'auto' else source_at(self.chart_dir, self.chart)
 
     @property
     def is_phi(self):
-        return self.source == 'phi' or (self.source == 'auto' and (self.chart_dir / f'{self.chart}.json').exists())
+        return self.game == 'phi'
+
+    @property
+    def is_maimai(self):
+        return self.game == 'maimai'
 
     @property
     def assets_dir(self):
@@ -59,11 +100,11 @@ class Config:
 
     @property
     def original_path(self):
-        return self.chart_dir / (f'{self.chart}.json' if self.is_phi else f'{self.chart}.aff')
+        return chart_paths(self.chart_dir, self.chart, self.game)[0]
 
     @property
     def processed_path(self):
-        return self.chart_dir / (f'{self.chart}p.phi' if self.is_phi else f'{self.chart}p.aff')
+        return chart_paths(self.chart_dir, self.chart, self.game)[1]
 
     @property
     def phi_path(self):
@@ -93,6 +134,7 @@ def load_config(path):
         if not values.get(key):
             raise ValueError(f'{path}: 缺少配置 {key}')
     converters = dict(chart=int, version=int, speed=Fraction, show_multi=int, show_flick=int, render_workers=int,
+                      show_break=int, show_ex=int, show_sweep=int,
                       volume=float, longchart=int, width=int, source=str,
                       first_note_beat=Fraction)
     converted = {'folder': values['folder']}
@@ -111,10 +153,13 @@ def load_config(path):
     max_workers = os.cpu_count() or 1
     if config.render_workers > max_workers:
         config = replace(config, render_workers=max_workers)
-    if config.chart not in (2, 3, 4):
-        raise ValueError(f'{path}: chart 必须为 2、3 或 4')
-    if config.source not in ('auto', 'arcaea', 'phi'):
-        raise ValueError('source 必须为 auto、arcaea 或 phi')
+    if config.source not in ('auto', *SOURCES):
+        raise ValueError('未知谱面类型')
+    # A saved default can point at a song that has since been archived.
+    # Validate actual Simai slots at selection time, not at workbench startup.
+    mai = config.is_maimai
+    if config.chart not in (range(1, 8) if mai else (2, 3, 4)):
+        raise ValueError(f'{path}: 谱面难度编号无效')
     return config
 
 

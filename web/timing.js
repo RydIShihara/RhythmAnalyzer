@@ -132,7 +132,7 @@ function rewriteEvent(index){
 async function validate(){
   const snapshot=selectionSnapshot(),text=state.text;
   try{
-    const data=await api('/api/validate',{text});
+    const data=await api('/api/validate',{text,source:snapshot.source});
     if(!selectionCurrent(snapshot)||text!==state.text)return;
     state.events=data.events;$('note-start').value=data.note_start??'';$('offset').value=data.offset??'0';updateOriginControls();$('measure-start').value=data.measure_start??'';updateActions();state.selected=Math.min(state.selected,Math.max(0,state.events.length-1));
   }catch(error){if(selectionCurrent(snapshot)&&text===state.text)throw error;}

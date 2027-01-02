@@ -3,6 +3,9 @@ from rhythm_parser.games.arcaea.aff import audio_times
 
 def playback_hits(config):
     """One sound list for playback/export; AFF group state owns Arcaea audio."""
+    if config.is_maimai:
+        from rhythm_parser.games.maimai.mai import playback
+        return playback(config.processed_path, config.offset)
     if config.is_phi:
         from rhythm_parser.games.phigros.phi import playback
         return playback(config.phi_path, config.offset)
@@ -85,6 +88,14 @@ def _export(config, sounds, hits):
             temporary.unlink()
     print(f'音频文件已保存到 {output}')
     return output
+
+
+def build_audio(config):
+    if config.is_maimai:
+        from pydub import AudioSegment
+        click = AudioSegment.from_ogg(config.assets_dir / 'note_sounds' / 'click.ogg')
+        return _export(config, {'click': click}, playback_hits(config))
+    return build_phi_audio(config) if config.is_phi else build_arcaea_audio(config)
 
 
 def build_arcaea_audio(config):

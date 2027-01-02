@@ -11,7 +11,7 @@ import sys
 from collections import deque
 from itertools import islice
 from pathlib import Path
-from rhythm_parser.config import load_config, resolve_audio_offset, chart_config
+from rhythm_parser.config import load_config, resolve_audio_offset, chart_config, chart_paths, validate_chart
 from rhythm_parser.files import chart_directory
 from rhythm_parser.chart.timing import read_timing, format_fraction, chart_first_note_beat
 from tqdm import tqdm as TerminalProgress
@@ -98,8 +98,7 @@ def selection(root, payload):
     folder = str(payload.get('folder', ''))
     directory = chart_directory(root, folder)
     chart = int(payload.get('chart', 3))
-    if chart not in (2, 3, 4):
-        raise ValueError('难度编号必须为 2、3 或 4')
+    validate_chart(directory, chart, payload.get('source'))
     return directory, chart
 
 def settings(payload, root=ROOT):
@@ -226,7 +225,7 @@ class Jobs:
             return
         overrides = {**settings(payload, self.root), 'folder': directory.name, 'chart': chart, 'source': source}
         extra_env = {}
-        processed = directory / (f'{chart}p.phi' if source == 'phi' else f'{chart}p.aff')
+        processed = chart_paths(directory, chart, source)[1]
         if stage == 'prepare':
             prepare_mode = payload.get('prepare_mode')
             modes = (None, 'reset', 'rebuild', 'refilter') if source == 'arcaea' else (None, 'reset', 'rebuild')
@@ -247,7 +246,8 @@ class Jobs:
             extra_env['RHYTHM_TOPVIEW'] = json.dumps(options(payload.get('topview', {})))
         timing_path = directory / f'timing_{chart}.txt'
         document = read_timing(timing_path) if timing_path.exists() else None
-        overrides['first_note_beat'] = format_fraction(chart_first_note_beat(load_config(self.root / 'config.txt'), document))
+        selected = chart_config(load_config(self.root / 'config.txt'), folder=directory.name, chart=chart, source=source)
+        overrides['first_note_beat'] = format_fraction(chart_first_note_beat(selected, document))
         with self.lock:
             if self.state['status'] == 'running':
                 raise ValueError('已有任务运行中，请等待完成或先停止')

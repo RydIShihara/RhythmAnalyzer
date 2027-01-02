@@ -4,6 +4,7 @@ import importlib.util
 import base64
 import gzip
 from contextlib import ExitStack
+from dataclasses import replace
 import json
 import mimetypes
 import os
@@ -19,13 +20,13 @@ from zipfile import BadZipFile
 from zlib import error as CompressionError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
-from rhythm_parser.config import load_config, chart_config, clean_song_title, song_title
+from rhythm_parser.config import load_config, chart_config, clean_song_title, song_title, SOURCES
 from rhythm_parser.chart.timing import (
     parse_timing_text, read_timing, chart_first_note_beat, format_fraction,
     measure_line_preview
 )
 from rhythm_parser.workbench.preview import live_preview, edited_preview, edit_inputs
-from rhythm_parser.workbench.chart_import import MAX_ARCHIVE, import_arc, import_phi, search_phi
+from rhythm_parser.workbench.chart_import import MAX_ARCHIVE, import_arc, import_maimai, import_phi, search_phi
 from rhythm_parser.workbench.timing_save import save_timing
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,10 +42,11 @@ FONT_ASSETS = {
 }
 
 
-def artifact_names(chart):
+def artifact_names(chart, directory):
+    extension = 'mai' if (directory / 'maidata.txt').is_file() else 'phi'
     return (f'note_{chart}.ogg', f'output_{chart}.mp4', f'topview_{chart}.mp4',
             f'final_{chart}.mp4', f'preview_{chart}.mp4', f'rhythm_{chart}.txt',
-            f'{chart}p.phi', 'cover_4_3.png', 'cover_16_9.png')
+            f'{chart}p.{extension}', 'cover_4_3.png', 'cover_16_9.png')
 
 
 def event_data(document):
@@ -56,7 +58,7 @@ def event_data(document):
 
 def chart_source(values, default='arcaea'):
     source = values.get('source', default)
-    if source not in ('arcaea', 'phi'):
+    if source not in SOURCES:
         raise ValueError('未知谱面类型')
     return source
 
@@ -132,20 +134,28 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _chart_summary(directory, config, *, detail):
-        variants = []
-        for chart in (2, 3, 4):
-            if any((directory / f'{chart}{suffix}').exists() for suffix in ('.aff', '.json')) or (directory / f'timing_{chart}.txt').exists():
-                variants.append(chart)
-        variants = variants or [2, 3, 4]
-        sources = {str(n): ('phi' if (directory / f'{n}.json').exists() else 'arcaea') for n in variants}
+        labels = {}
+        if (directory / 'maidata.txt').is_file():
+            from rhythm_parser.games.maimai.simai import summary
+            labels = summary(directory)
+            if not labels:
+                return None
+            variants = list(labels)
+            sources = {str(n): 'maimai' for n in variants}
+        else:
+            variants = [n for n in (2, 3, 4) if any((directory / name).exists()
+                        for name in (f'{n}.aff', f'{n}.json', f'timing_{n}.txt'))] or [2, 3, 4]
+            sources = {str(n): ('phi' if (directory / f'{n}.json').exists() else 'arcaea') for n in variants}
         stat = directory.stat(follow_symlinks=False)
         item = {'folder': directory.name, 'charts': variants, 'modified': modification_time(directory),
                 'identity': f'{stat.st_dev}:{stat.st_ino}', 'modified_ns': str(stat.st_mtime_ns),
                 'sources': sources}
+        if labels:
+            item['labels'] = labels
         if detail:
             completed = {str(n): completed_steps(directory, n, sources[str(n)], config=config) for n in variants}
             item['completed_steps'] = completed
-            item['default_chart'] = max(variants, key=lambda n: (len(completed[str(n)]), n))
+            item['default_chart'] = max(variants, key=lambda n: (len(completed[str(n)]), bool(labels) and n == 5, n))
         elif len(variants) == 1:
             item['default_chart'] = variants[0]
         return item
@@ -169,12 +179,13 @@ class Handler(BaseHTTPRequestHandler):
                 for directory in directories:
                     if not directory.is_dir() or directory.resolve().parent != (self.server.root / 'charts').resolve():
                         continue
-                    charts.append(self._chart_summary(directory, config, detail=not summary))
+                    if item := self._chart_summary(directory, config, detail=not summary):
+                        charts.append(item)
                 cpu_count = os.cpu_count() or 1
                 self.send_json(dict(token=self.server.token, charts=charts, cpu_count=cpu_count,
                     auto_render_workers=max(1, round(cpu_count * 0.75)),
                     config={key: (config.offset_position if key=='offset' else str(getattr(config, key)) if key == 'first_note_beat' else getattr(config, key))
-                            for key in ('folder', 'chart', 'source', 'offset', 'volume', 'version', 'longchart', 'first_note_beat', 'show_multi', 'show_flick', 'render_workers')},
+                            for key in ('folder', 'chart', 'source', 'offset', 'volume', 'version', 'longchart', 'first_note_beat', 'show_multi', 'show_flick', 'show_break', 'show_ex', 'show_sweep', 'render_workers')},
                     dependencies={**{name: importlib.util.find_spec(name) is not None for name in
                                   ('pydub', 'tqdm', 'PIL', 'numpy', 'portalocker')},
                                   'Node.js': shutil.which('node') is not None,
@@ -190,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
                           for path in sorted(root.iterdir(), key=lambda path: (modification_time(path), path.name), reverse=True)
                           if path.is_dir() and not path.is_symlink() and path.resolve().parent == root]
                          if root.is_dir() else [])
-                self.send_json({'charts': items})
+                self.send_json({'charts': [item for item in items if item]})
             elif parsed.path == '/api/job':
                 directory, chart = selection(self.server.root, query)
                 cursor = int(query['log_cursor']) if 'log_cursor' in query else None
@@ -243,7 +254,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     document = None
                     parse_error = str(error)
-                config = load_config(self.server.root / 'config.txt')
+                config = replace(load_config(self.server.root / 'config.txt'), folder=directory.name,
+                                 chart=chart, source=chart_source(query))
                 first = chart_first_note_beat(config, document)
                 self.send_json(dict(text=text, first_note_beat=format_fraction(first),
                                     error=parse_error, **timing_document_fields(document)))
@@ -261,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
                                else [step for step, status in steps.items() if status == 'current'])
             elif parsed.path == '/api/artifacts':
                 directory, chart = selection(self.server.root, query)
-                names = artifact_names(chart)
+                names = artifact_names(chart, directory)
                 items = []
                 for name in names:
                     path = directory / name
@@ -275,7 +287,7 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == '/artifact':
                 directory, chart = selection(self.server.root, query)
                 name = query.get('name', '')
-                if name not in artifact_names(chart) and name not in (
+                if name not in artifact_names(chart, directory) and name not in (
                         'base.ogg', 'base.mp3', 'base.wav', 'base.jpg', 'base.png', 'base.jpeg', 'cover-jacket.png'):
                     raise ValueError('无效的输出文件')
                 path = (directory / name).resolve()
@@ -478,9 +490,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get('Content-Length', 0))
-            if self.path == '/api/import/arc':
+            if self.path in ('/api/import/arc', '/api/import/maimai'):
                 if not 0 < length <= MAX_ARCHIVE:
-                    raise ValueError('请选择不超过 2 GiB 的 Arcaea 压缩包')
+                    raise ValueError('请选择不超过 2 GiB 的谱面压缩包')
                 with TemporaryFile(dir=self.server.root) as stream:
                     remaining = length
                     while remaining:
@@ -491,7 +503,8 @@ class Handler(BaseHTTPRequestHandler):
                         remaining -= len(block)
                     stream.seek(0)
                     try:
-                        imported = import_arc(self.server.root, stream)
+                        importer = import_maimai if self.path == '/api/import/maimai' else import_arc
+                        imported = importer(self.server.root, stream)
                     except (BadZipFile, CompressionError, RuntimeError) as error:
                         raise ValueError('无法读取压缩包内容，请检查文件是否损坏、加密或使用了特殊压缩算法') from error
                 self.send_json({'imported': imported})
@@ -566,7 +579,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/ring-setting':
                 from rhythm_parser.config import write
                 key, value = payload.get('key'), payload.get('value')
-                if key not in ('show_multi', 'show_flick') or value not in (0, 1):
+                if key not in ('show_multi', 'show_flick', 'show_break', 'show_ex', 'show_sweep') or value not in (0, 1):
                     raise ValueError('无效的外圈显示设置')
                 write(self.server.root, {key: int(value)})
             elif self.path == '/api/artifacts/open-folder':
@@ -575,7 +588,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/artifacts/delete':
                 directory, chart = selection(self.server.root, payload)
                 name = payload.get('name')
-                if name not in artifact_names(chart):
+                if name not in artifact_names(chart, directory):
                     raise ValueError('请选择列表中的输出文件')
                 with self.server._jobs_lock, ExitStack() as locks:
                     for (folder, _), job in self.server._jobs.items():
@@ -618,7 +631,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(dict(name=path.name, **info, anchor=anchor, url=f'/artifact?folder={quote(directory.name)}&chart={chart}&name={path.name}'))
                 return
             elif self.path == '/api/video-cache/delete':
-                from rhythm_parser.workbench.cache import category, delete
+                from rhythm_parser.workbench.cache import category, delete, video_chart
                 files = payload.get('files')
                 if not isinstance(files, list) or not 0 < len(files) <= 10000:
                     raise ValueError('请选择要删除的视频文件')
@@ -626,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
                 for item in files:
                     if not isinstance(item, dict) or not isinstance(item.get('name'), str) or not category(item['name']):
                         raise ValueError('文件选择无效，请刷新缓存列表')
-                    chart = int(re.search(r'_[234]', item['name'])[0][1])
+                    chart = video_chart(item['name'])
                     directory, _ = selection(self.server.root, {**item, 'chart': chart})
                     targets.add((directory, chart))
                 with ExitStack() as locks:
@@ -727,7 +740,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             elif self.path == '/api/validate':
                 document = parse_timing_text(payload['text'])
-                first = chart_first_note_beat(load_config(self.server.root / 'config.txt'), document)
+                config = replace(load_config(self.server.root / 'config.txt'), source=chart_source(payload))
+                first = chart_first_note_beat(config, document)
                 self.send_json({**timing_document_fields(document), 'first_note_beat': format_fraction(first)})
                 return
             elif self.path == '/api/measure-start':

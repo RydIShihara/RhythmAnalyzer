@@ -65,9 +65,26 @@ def analyze_phi(config):
     return commit_analysis(config, timing_document, note_value, start=round(absolute_times[0]))
 
 
+def analyze_maimai(config):
+    """Simai gives exact beat gaps. No AFF or Phigros timing quantization is needed."""
+    from rhythm_parser.games.maimai.mai import read
+
+    data = read(config.processed_path)
+    visible = [e for e in data['events'] if not e.get('hidden')]
+    if not visible:
+        raise ValueError('舞萌谱面没有可见节奏点')
+    document = (read_timing(config.timing_path) if config.timing_path.is_file()
+                else parse_timing_text(data['timing'], config.timing_path))
+    beats = (Fraction(e['beat']) for e in visible)
+    values = [display_value(4 / (b-a)) for a, b in pairwise(beats)]
+    values.append('-')
+    print(f'舞萌时值分析完成，共 {len(visible)} 个节奏点')
+    return commit_analysis(config, document, values, start=round(visible[0]['time']-document.offset))
+
+
 def commit_analysis(config, document, values, *, start):
     paths = [config.rhythm_path, config.timing_path]
-    if not config.is_phi:
+    if config.game == 'arcaea':
         paths.append(config.aff_path)
     from rhythm_parser.runtime import check_cancelled
     check_cancelled()
@@ -80,7 +97,7 @@ def commit_analysis(config, document, values, *, start):
             raise ValueError('分析音符数量与来源不匹配，原输出已保留')
         for entry, item in zip(entries, ordinary):
             entry.update(source_ms=item['time'], source_id=item['id'])
-            if config.is_phi and item.get('dashed'):
+            if config.game != 'arcaea' and item.get('dashed'):
                 entry['value'] = entry['value'].rstrip('!')+'!'
         merged = merge_hidden(entries)
         hidden_end = not merged[-1].get('visible', True)
@@ -89,7 +106,7 @@ def commit_analysis(config, document, values, *, start):
             raise ValueError('隐藏记录未保留任何显示音符')
         if hidden_end:
             entries[-1]['value'] = '-' + ('!' if entries[-1]['value'].endswith('!') else '')
-        if not config.is_phi:
+        if config.game == 'arcaea':
             from rhythm_parser.games.arcaea.aff import note_times
             marked_times = sorted(time for time, flag in note_times(config.aff_path)[0] if flag)
             for entry in entries:
@@ -100,7 +117,7 @@ def commit_analysis(config, document, values, *, start):
         entries_from_values(rhythm_values)
         rhythm_text = json.dumps(rhythm_values, ensure_ascii=False)
         timing_text = set_timing_metadata(canonical_note_start(document,start=start), {'offset': document.offset_position})
-        if not config.is_phi:
+        if config.game == 'arcaea':
             timing_text = set_timing_metadata(timing_text, {'rhythm_lead': format_fraction(document.rhythm_lead)})
         checked = parse_timing_text(timing_text, config.timing_path)
         if any(':' in (e.position or '') for e in (document.raw_events or document.events)):

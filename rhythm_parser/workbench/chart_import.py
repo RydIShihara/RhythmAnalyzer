@@ -47,7 +47,7 @@ def audio_suffix(header):
     raise ValueError('无法识别音频格式')
 
 
-def arc_inventory(archive):
+def archive_directories(archive):
     directories = defaultdict(dict)
     for item in archive.infolist():
         path = PurePosixPath(item.filename.replace('\\', '/'))
@@ -60,7 +60,11 @@ def arc_inventory(archive):
             raise ValueError(f'压缩包含有重复文件名：{path}')
         files[path.name.casefold()] = (path, item)
 
-    for parent, files in directories.items():
+    return directories
+
+
+def arc_inventory(archive):
+    for parent, files in archive_directories(archive).items():
         audio_files = [entry for entry in files.values() if entry[0].suffix.lower() in ('.ogg', '.mp3', '.wav')]
         groups = defaultdict(dict)
         folder_charts = {}
@@ -91,6 +95,68 @@ def arc_inventory(archive):
             yield path.name, item, charts
 
 
+def copy_audio(archive, audio, stage):
+    with archive.open(audio) as source:
+        header = source.read(12)
+        with (stage / ('base' + audio_suffix(header))).open('wb') as output:
+            output.write(header)
+            copyfileobj(source, output)
+
+
+def import_maimai(root, stream):
+    from rhythm_parser.games.maimai.simai import fields, kind, slots
+    from rhythm_parser.config import clean_song_title
+    from rhythm_parser.render.cover import decoded_cover_image
+
+    ready = []
+    total = 0
+    with ZipFile(stream) as archive, TemporaryDirectory(prefix='.chart-import-', dir=root) as tmp:
+        for folder, files in archive_directories(archive).items():
+            if 'maidata.txt' not in files:
+                continue
+            raw = files['maidata.txt'][1]
+            tracks = [files[name][1] for name in ('track.mp3', 'track.ogg', 'track.wav') if name in files]
+            if not tracks:
+                raise ValueError(f'{folder} 缺少 track.mp3、track.ogg 或 track.wav')
+            audio = tracks[0]
+            art = next((files[n][1] for n in ('bg.png', 'bg.jpg', 'bg.jpeg', 'cover.png', 'cover.jpg')
+                        if n in files), None)
+            total += audio.file_size + raw.file_size + (art.file_size if art else 0)
+            if (total > MAX_ARCHIVE or audio.file_size > MAX_AUDIO or raw.file_size > MAX_CHART
+                    or (art and art.file_size > 16 * 1024**2)):
+                raise ValueError(f'{folder} 曲包或单个文件过大')
+            content = archive.read(raw)
+            try:
+                data = fields(content.decode('utf-8-sig'))
+            except UnicodeDecodeError as error:
+                raise ValueError(f'{folder} 的 maidata.txt 需要使用 UTF-8') from error
+            levels = slots(data)
+            if not levels:
+                raise ValueError(f'{folder} 的 maidata.txt 缺少有效 &inote_N 谱面')
+            title = clean_song_title(data.get('title') or folder.name or 'maimai')
+            mode = kind(data, folder.name)
+            stage = Path(tmp) / str(len(ready))
+            stage.mkdir()
+            (stage / 'maidata.txt').write_bytes(content)
+            copy_audio(archive, audio, stage)
+            if art:
+                raw_image = archive.read(art)
+                image = decoded_cover_image(raw_image)
+                if raw_image.startswith(b'\xff\xd8\xff'):
+                    (stage / 'base.jpg').write_bytes(raw_image)
+                else:
+                    image.save(stage / 'base.png')
+            write(stage, dict(song_title=title))
+            suffix = f' [{mode}]'
+            name = title if title.lower().endswith(suffix.lower()) else title + suffix
+            ready.append((stage, name, levels))
+        if not ready:
+            raise ValueError('曲包中没有找到 maidata.txt，请选择 ZIP 格式的舞萌曲包')
+        charts = root / 'charts'
+        charts.mkdir(exist_ok=True)
+        return [dict(folder=publish(stage, charts, name), charts=levels) for stage, name, levels in ready]
+
+
 def import_arc(root, stream):
     charts = root / 'charts'
     try:
@@ -110,11 +176,7 @@ def import_arc(root, stream):
                 raise ValueError(f'{name} 的单个文件过大')
             stage = Path(temporary) / str(len(ready))
             stage.mkdir()
-            with archive.open(audio) as source:
-                header = source.read(12)
-                with (stage / ('base' + audio_suffix(header))).open('wb') as output:
-                    output.write(header)
-                    copyfileobj(source, output)
+            copy_audio(archive, audio, stage)
             for slot, item in tracks.items():
                 data = archive.read(item)
                 if not re.search(r'^\s*timing\s*\(', data.decode('utf-8-sig', errors='replace'), re.MULTILINE):

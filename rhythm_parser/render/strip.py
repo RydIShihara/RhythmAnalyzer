@@ -235,7 +235,10 @@ def _anchors(path):
 
 
 def note_rings(config):
-    """Bit 0 marks simultaneous hits, bit 1 a Phigros flick."""
+    """Multi, flick, BREAK, protected judgement and sweep start respectively."""
+    if config.is_maimai:
+        from rhythm_parser.games.maimai.mai import read, ring
+        return {e['id']: ring(e) for e in read(config.processed_path)['events']}
     if config.is_phi:
         from rhythm_parser.games.phigros.phi import read
         groups = {}

@@ -132,7 +132,7 @@
     }
   };
   const sourceDuration=(data,beats,total)=>{
-    if(data.source==='phi')return beats;
+    if(data.source==='phi'||data.source==='maimai')return beats;
     const target=beats/4;let best=null,error=Infinity;
     for(const denominator of [56,64,72,80,96]){
       const numerator=Math.max(1,Math.round(target*denominator)),difference=Math.abs(target-numerator/denominator);

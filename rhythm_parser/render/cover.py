@@ -18,7 +18,9 @@ FORMATS = {'4_3': (1440, 1080), '16_9': (1920, 1080)}
 
 
 DIFFICULTIES = {'arcaea': {'ftr': 2, 'byd': 3, 'ins': 3, 'etr': 4},
-                'phi': {'in': 2, 'at': 3}}
+                'phi': {'in': 2, 'at': 3},
+                'maimai': {'easy': 1, 'basic': 2, 'advanced': 3, 'expert': 4,
+                           'master': 5, 're:master': 6, 'utage': 7, 'left': 5, 'right': 6}}
 
 
 IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.webp'}
@@ -80,31 +82,46 @@ def metadata(root, directory, chart, source):
     selected_background = axes.get('cover_background')
     if available and (available[0] == LOCAL_BACKGROUND or selected_background not in available):
         selected_background = available[0]
-    completed = [n for n in (2, 3, 4) if (directory/f'final_{n}.mp4').is_file()]
-    selected = ['in' if source == 'phi' else 'ftr'] if 2 in completed else []
-    advanced = [n for n in completed if n > 2]
-    if advanced:
-        selected.append('at' if source == 'phi' else ('etr' if max(advanced) == 4 else axes.get('difficulty_3', 'byd')))
+    choices = DIFFICULTIES[source]
+    slots = (2, 3, 4)
+    defaults = {}
+    if source == 'maimai':
+        from rhythm_parser.games.maimai.simai import fields, kind, summary
+        data = fields((directory/'maidata.txt').read_text(encoding='utf-8-sig'))
+        slots = tuple(summary(directory))
+        if kind(data, directory.name) == '宴':
+            choices = {'left': 5, 'right': 6} if 5 in slots and 6 in slots else {'utage': chart}
+        else:
+            choices = {k: n for k, n in choices.items() if n in slots and k not in ('left', 'right')}
+        selected = [k for k, n in choices.items() if chart == n]
+        defaults = {k: level for k, n in choices.items()
+                    if re.fullmatch(r'\d{1,2}(?:\.\d)?\+?', level := data.get(f'lv_{n}', ''))}
+    else:
+        completed = [n for n in (2, 3, 4) if (directory/f'final_{n}.mp4').is_file()]
+        selected = ['in' if source == 'phi' else 'ftr'] if 2 in completed else []
+        advanced = [n for n in completed if n > 2]
+        if advanced:
+            selected.append('at' if source == 'phi' else ('etr' if max(advanced) == 4 else axes.get('difficulty_3', 'byd')))
     levels = json.loads(axes.get('cover_levels', '{}'))
     if 'cover_levels' in axes:
-        selected = [key for key in levels if key in DIFFICULTIES[source]]
+        selected = [key for key in levels if key in choices]
     video_chart = int(axes.get('cover_video_chart', chart))
     videos = [dict(chart=n, **probe(directory/f'output_{n}.mp4'),
                    url=artifact_url(directory, n, f'output_{n}.mp4'))
-              for n in (2, 3, 4) if (directory/f'output_{n}.mp4').is_file()]
+              for n in slots if (directory/f'output_{n}.mp4').is_file()]
     if videos and video_chart not in [v['chart'] for v in videos]:
         video_chart = videos[-1]['chart']
     try:
         jacket = jacket_path(directory).name
     except ValueError:
         jacket = None
-    return dict(source=source, difficulty_choices=DIFFICULTIES[source], backgrounds=available, jacket=jacket,
+    return dict(source=source, difficulty_choices=choices, level_defaults=defaults, backgrounds=available, jacket=jacket,
                 jacket_url=artifact_url(directory, chart, jacket) if jacket else None,
                 ready=bool(videos), videos=videos,
                 options=dict(title=song_config.song_title(directory, axes),
                              side=song_config.side(directory, 'dark' if source == 'arcaea' else 'light'),
                              background=(selected_background or '') if available else '',
-                             difficulties=[dict(id=key, level=levels.get(key, '')) for key in selected],
+                             difficulties=[dict(id=key, level=levels.get(key, defaults.get(key, ''))) for key in selected],
                              video_chart=video_chart,
                              strip_seconds=int(axes.get('cover_strip_seconds', 6)),
                              strip_frame=int(axes.get('cover_strip_frame', 0))),
@@ -115,7 +132,7 @@ def metadata(root, directory, chart, source):
 def options(payload):
     source = payload.get('source', 'arcaea')
     if source not in DIFFICULTIES:
-        raise ValueError('??????')
+        raise ValueError('未知谱面类型')
     title = ' '.join(str(payload.get('title', '')).splitlines()).strip()
     if not title or len(title) > 180:
         raise ValueError('请输入曲名（最多 180 字）')
@@ -126,7 +143,7 @@ def options(payload):
     if not all(math.isfinite(v) and v >= 0 and v == int(v) for v in (seconds, frame)):
         raise ValueError('截取位置请填写非负整数秒和该秒内的帧号')
     video_chart = int(payload.get('video_chart', payload.get('chart', 3)))
-    if video_chart not in (2, 3, 4):
+    if video_chart not in (range(1, 8) if source == 'maimai' else (2, 3, 4)):
         raise ValueError('截取视频的难度编号无效')
     selected = payload.get('difficulties', [])
     if not isinstance(selected, list) or len(selected) > 2:
@@ -135,7 +152,7 @@ def options(payload):
     for item in selected:
         key, level = str(item['id']), str(item.get('level', '')).strip()
         if key not in DIFFICULTIES[source] or key in seen:
-            raise ValueError('难度必须从 FTR、BYD、INS、ETR 中选择，不能重复')
+            raise ValueError('请从当前游戏的难度中选择，不能重复')
         if level and not re.fullmatch(r'\d{1,2}(?:\.\d)?\+?', level):
             raise ValueError('难度等级请填写数字，可带小数或 +，如 10+')
         difficulties.append(dict(id=key, level=level))
@@ -325,7 +342,8 @@ def draw_cover(root, size, settings, background, jacket, strip):
     # its slide, not the full slide including the white margins.
     width, height = size
     four = width/height < 1.5
-    phi = settings.get('source') == 'phi'
+    mai = settings.get('source') == 'maimai'
+    use_jacket = settings.get('source') in ('phi', 'maimai')
     crop_x = 1536735 if four else 0
     scale = height/6858000
     def point(x, y):
@@ -333,12 +351,12 @@ def draw_cover(root, size, settings, background, jacket, strip):
     def box(x, y, w, h):
         return (*point(x, y), round(w*scale), round(h*scale))
     image = Image.new('RGBA', size, '#25163a' if settings['side'] == 'dark' else '#dddddd')
-    backdrop = ImageOps.fit(jacket if phi else background, size, method=Image.Resampling.LANCZOS)
-    if phi:
+    backdrop = ImageOps.fit(jacket if use_jacket else background, size, method=Image.Resampling.LANCZOS)
+    if use_jacket:
         backdrop = backdrop.filter(ImageFilter.GaussianBlur(height/36))
     image.alpha_composite(backdrop)
     rect = (2476503, 1116333, 3197543, 3197543) if four else (1635762, 775337, 3679191, 3679191)
-    if phi:
+    if use_jacket:
         rect = (2489363,1129192,3171823,3171823) if four else (1586231,915037,3679191,3679191)
     art_x, art_y, jacket_size, _ = box(*rect)
     art = ImageOps.fit(jacket, (jacket_size, jacket_size), method=Image.Resampling.LANCZOS)
@@ -353,12 +371,27 @@ def draw_cover(root, size, settings, background, jacket, strip):
     image.alpha_composite(glow_layer.filter(ImageFilter.GaussianBlur(16)), (art_x-margin+10, art_y-margin+16))
     image.alpha_composite(art, (art_x, art_y))
     center_x = 1042 if four else 1362
-    song_title = fit_title(root, settings['title'], phi=phi, size=97 if four else 108, width=660 if four else 800)
+    song_title = fit_title(root, settings['title'], phi=use_jacket, size=97 if four else 108, width=660 if four else 800)
     centered_runs(image, song_title, (center_x, 234 if four else 181))
     title = title_image(root, four)
     image.alpha_composite(title, (round(center_x-title.width/2), round((406.5 if four else 383)-title.height/2)))
     selected = sorted(settings['difficulties'], key=lambda item: item['id'] not in ('ftr', 'in'))
-    if selected and phi:
+    if selected and mai:
+        colors = ('#268ba8', '#339445', '#b78102', '#de4055', '#8b40c9', '#ad67bb', '#dd508a')
+        for i, item in enumerate(selected):
+            x = round(center_x + (i-(len(selected)-1)/2)*(287 if four else 370))
+            y = 624 if four else 635
+            w, h = (131, 92) if four else (162, 104)
+            color = colors[DIFFICULTIES['maimai'][item['id']]-1]
+            ImageDraw.Draw(image).rounded_rectangle((x-w, y-h, x+w, y+h), 28, color, 'white', width=6)
+            name = item['id'].upper()
+            face = fit_text(root, name, 'Exo-VariableFont_wght.ttf', 46, w*2-28)
+            face.set_variation_by_axes([650])
+            centered_text(image, name, face, (x, y-h//2 if item['level'] else y))
+            if item['level']:
+                face = fit_text(root, item['level'], 'Exo-VariableFont_wght.ttf', h, w*2-30)
+                centered_text(image, item['level'], face, (x, y+h//3))
+    elif selected and settings['source'] == 'phi':
         spacing = 280 if four else 356
         badge_y = 508 if four else 527
         for index, item in enumerate(selected):

@@ -1,6 +1,8 @@
 """Inventory and remove generated video files selected in the workbench."""
 import re
 
+from rhythm_parser.config import validate_chart
+
 
 CATEGORIES = [
     {'id': 'rhythm', 'name': '节奏视频'},
@@ -11,13 +13,18 @@ CATEGORIES = [
 ]
 
 
-_VIDEO = re.compile(r'(output|topview|final|preview)_[234](?:_[0-9a-f]{32})?\.(mp4|webm|mov|mkv)', re.I)
+_VIDEO = re.compile(r'(output|topview|final|preview)_[1-7](?:_[0-9a-f]{32})?\.(mp4|webm|mov|mkv)', re.I)
 
 
-_TEMP = re.compile(r'(?:(?:output|topview|final|preview)_[234]\.(?:tmp|importing)\.(?:mp4|webm|mov|mkv)|preview_[234]_[0-9a-f]{32}\.upload)', re.I)
+_TEMP = re.compile(r'(?:(?:output|topview|final|preview)_[1-7]\.(?:tmp|importing)\.(?:mp4|webm|mov|mkv)|preview_[1-7]_[0-9a-f]{32}\.upload)', re.I)
 
 
 _KINDS = {'output': 'rhythm', 'topview': 'topview', 'final': 'final', 'preview': 'preview'}
+
+
+def video_chart(name):
+    # Called after category() has validated the whole filename.
+    return int(name.split('_', 1)[1][0])
 
 
 def category(name):
@@ -37,6 +44,10 @@ def inventory(root):
         for path in sorted(directory.iterdir(), key=lambda path: path.name.casefold()):
             kind = category(path.name)
             if not kind or path.is_symlink() or not path.is_file():
+                continue
+            try:
+                validate_chart(directory, video_chart(path.name))
+            except ValueError:
                 continue
             try:
                 stat = path.stat()
@@ -68,6 +79,7 @@ def delete(root, selected):
         if (directory.is_symlink() or directory.resolve().parent != charts
                 or path.is_symlink() or path.resolve().parent != directory.resolve()):
             raise ValueError('缓存文件路径无效')
+        validate_chart(directory, video_chart(name))
         if (folder, name) in seen:
             continue
         seen.add((folder, name))

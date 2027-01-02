@@ -7,12 +7,16 @@ from rhythm_parser.chart.rhythm import (
     read_entries, duration, validate_value, save_entries, stacked_beats, revision, normalize_value,
     merge_hidden, source_note_value, preserve_markers
 )
-from rhythm_parser.chart.timing import TimingIndex, read_timing, parse_timing_text, set_timing_metadata
+from rhythm_parser.chart.timing import read_timing, parse_timing_text, set_timing_metadata
 from rhythm_parser.games.phigros.phi import read_phi, analysis_times
 from rhythm_parser.games.arcaea.aff import note_times, unique_note_times
 from rhythm_parser.chart.timing import match_time
 
 def source_signature(config, available=None, *, legacy=False):
+    if config.is_maimai:
+        from rhythm_parser.games.maimai.mai import read
+        read(config.processed_path)
+        return revision(config.processed_path)
     if config.is_phi:
         from rhythm_parser.games.phigros.phi import candidates_from_notes, read
         notes = read(config.phi_path)[1]
@@ -22,7 +26,7 @@ def source_signature(config, available=None, *, legacy=False):
         available = available_candidates(config, legacy=legacy)
     semantic = [(str(item['id']), float(item['time']), item['type'])
                 for item in available]
-    if not config.is_phi:
+    if config.game == 'arcaea':
         semantic.append(('marked', [(float(time), bool(marked)) for time, marked in note_times(config.aff_path)[0]]))
     else:
         semantic.append(('notes', [(str(n.bpm), str(n.time), n.kind, str(n.duration), n.state)
@@ -33,13 +37,13 @@ def source_signature(config, available=None, *, legacy=False):
 def matches_source(config, record, available=None):
     signature = record.get('source')
     return signature == source_signature(config, available) or (
-        not config.is_phi and not record.get('time_ids') and
+        config.game == 'arcaea' and not record.get('time_ids') and
         signature == source_signature(config, legacy=True))
 
 
 def remember_sources(config, entries, *, record_timing=True, available=None):
     ordered = None
-    if not config.is_phi:
+    if config.game == 'arcaea':
         ordered = available_candidates(config)
         if available is not None:
             available[:] = ordered
@@ -67,7 +71,7 @@ def remember_sources(config, entries, *, record_timing=True, available=None):
             previous = {}
         if 'timing_map' in previous:
             previous_timing_map = previous['timing_map']
-    if config.is_phi and available is not None:
+    if config.game != 'arcaea' and available is not None:
         ordered = available_candidates(config)
         available[:] = ordered
     data = {'version': 2, 'source': source_signature(config, ordered),
@@ -75,7 +79,7 @@ def remember_sources(config, entries, *, record_timing=True, available=None):
             'values': [entry['value'] for entry in entries],
             'entries': [{key: value for key, value in entry.items()
                          if key in ('source_ms', 'source_id', 'origin', 'sentinel')} for entry in entries]}
-    if not config.is_phi:
+    if config.game == 'arcaea':
         data['time_ids'] = True
     if previous_timing_map is not None:
         data['timing_map'] = previous_timing_map
@@ -90,10 +94,13 @@ def remember_sources(config, entries, *, record_timing=True, available=None):
 
 
 def source_kind(config):
-    return 'phi' if config.is_phi else 'arcaea'
+    return config.game
 
 
 def available_candidates(config, times=None, *, legacy=False):
+    if config.is_maimai:
+        from rhythm_parser.games.maimai.mai import candidates as mai_candidates
+        return mai_candidates(config.processed_path)
     if config.is_phi:
         from rhythm_parser.games.phigros.phi import candidates as phi_candidates
         return phi_candidates(config.phi_path)
@@ -108,18 +115,21 @@ def available_candidates(config, times=None, *, legacy=False):
 
 
 def source_times(config):
+    if config.is_maimai:
+        from rhythm_parser.games.maimai.mai import read
+        return [e['time'] for e in read(config.processed_path)['events'] if not e.get('hidden')]
     if config.is_phi:
         return [float(time) for time in analysis_times(read_phi(config.phi_path, 0))]
     return [float(time) for time in unique_note_times(config.aff_path)]
 
 
 def adjusted_time(config, raw_time):
-    return float(raw_time) - (config.offset if config.is_phi else 0)
+    return float(raw_time) - (config.offset if config.game != 'arcaea' else 0)
 
 
 def is_normal_source(entry):
     source_id = entry.get('source_id', '')
-    return source_id.startswith(('aff-ms:', 'phi:')) and not entry.get('origin')
+    return source_id.startswith(('aff-ms:', 'phi:', 'mai:')) and not entry.get('origin')
 
 
 def hydrate(config, document, *, persist=True):
@@ -145,7 +155,7 @@ def hydrate(config, document, *, persist=True):
     if stored:
         record = json.loads(stored)
         changed = not matches_source(config, record, available)
-        migrate = not config.is_phi and not record.get('time_ids')
+        migrate = config.game == 'arcaea' and not record.get('time_ids')
         same_revision = record.get('rhythm') == revision(config.rhythm_path)
         if changed:
             raise ValueError('原谱音符来源已变化，请先重新分析再编辑')
@@ -192,7 +202,7 @@ def bind_durations(entries, actual, available):
 
 
 def layout(config, document, entries, timeline=None):
-    timeline = timeline or TimingIndex(document.display_timings())
+    timeline = timeline or document.timeline(config)
     first = entries[0].get('source_ms')
     start = timeline.beat_at_ms(adjusted_time(config, first)) if first is not None else timeline.beat_at_ms(document.start)
     return stacked_beats(entries, start + float(document.rhythm_lead))
@@ -207,7 +217,7 @@ def value_for_duration(beats):
 
 def split_source_interval(config, total, ratio):
     raw_left = total * ratio
-    if config.is_phi:
+    if config.game != 'arcaea':
         return raw_left, total-raw_left
     snapped = duration(source_note_value(raw_left, source_kind(config)))
     left = snapped if 0 < snapped < total else raw_left
@@ -241,7 +251,7 @@ def candidate_gap_value(config, timeline, time, other_ms, *, before):
     time_beat = timeline.beat_at_ms(adjusted_time(config, time))
     other_beat = timeline.beat_at_ms(adjusted_time(config, other_ms))
     gap = other_beat-time_beat if before else time_beat-other_beat
-    return value_for_duration(gap) if config.is_phi else source_note_value(gap, source_kind(config))
+    return value_for_duration(gap) if config.game != 'arcaea' else source_note_value(gap, source_kind(config))
 
 
 def insert_candidate(config, document, entries, candidate, timeline=None):
@@ -255,9 +265,9 @@ def insert_candidate(config, document, entries, candidate, timeline=None):
     mark = ('!' if candidate.get('dashed', candidate.get('type') != 'normal') else '')
     new = {'value': '-'+mark, 'visible': True, 'source_ms': time, 'source_id': candidate['id'],
            'source_duration_ms': None}
-    if mark:
+    if mark and not config.is_maimai:
         new['origin'] = 'drag' if config.is_phi else 'arc'
-    timeline = timeline or TimingIndex(document.display_timings())
+    timeline = timeline or document.timeline(config)
     if index == 0:
         if entries[0].get('source_ms') is None:
             raise ValueError('候选缺少来源时间，无法计算拍位')
@@ -268,7 +278,7 @@ def insert_candidate(config, document, entries, candidate, timeline=None):
         if previous.get('source_ms') is None:
             raise ValueError('候选缺少来源时间，无法计算拍位')
         gap_value = candidate_gap_value(config, timeline, time, previous['source_ms'], before=False)
-        if config.is_phi:
+        if config.game != 'arcaea':
             previous['value'] = preserve_markers(gap_value, previous['value'])
         else:
             previous['value'] = gap_value + ('!' if previous['value'].endswith('!') else '')
@@ -279,7 +289,7 @@ def insert_candidate(config, document, entries, candidate, timeline=None):
             raise ValueError('候选缺少来源时间，无法计算拍位')
         left, right, _ = candidate_split(config, timeline, previous, following, time)
         left_value = value_for_duration(left)
-        previous['value'] = (preserve_markers(left_value, previous['value']) if config.is_phi
+        previous['value'] = (preserve_markers(left_value, previous['value']) if config.game != 'arcaea'
                              else left_value + ('!' if previous['value'].endswith('!') else ''))
         new['value'] = value_for_duration(right) + mark
         previous['source_duration_ms'] = time-previous['source_ms']
@@ -292,7 +302,7 @@ def insert_candidate(config, document, entries, candidate, timeline=None):
 
 def edit_note(config, payload, *, candidate=False, saved=None):
     paths = {config.rhythm_path, config.timing_path}
-    paths.add(config.phi_path if config.is_phi else config.aff_path)
+    paths.add(config.processed_path)
     from rhythm_parser.files import file_transaction
     with file_transaction(paths):
         return _edit_note(config, payload, candidate=candidate, saved=saved)
@@ -309,7 +319,7 @@ def save_note_rows(config, payload):
         raise ValueError('请选择要保存的音符行')
     if not isinstance(expected, str):
         raise ValueError('谱面版本缺失，请重新打开预览再编辑')
-    source_path = config.phi_path if config.is_phi else config.aff_path
+    source_path = config.processed_path
     record_key = f'source_references_{config.chart}'
     current_revision = revision(config.rhythm_path)
     if expected != current_revision:
@@ -325,6 +335,8 @@ def save_note_rows(config, payload):
             or len(references) != len(entries) or record.get('rhythm') != current_revision):
         raise ValueError('音符来源映射与谱面行不匹配，请重新分析谱面')
 
+    if config.is_maimai and not matches_source(config, record):
+        raise ValueError('舞萌原谱音符来源已变化，请先重新分析再编辑')
     seen, source_changes = set(), {}
     sentinel_added = False
     for item in rows:
@@ -383,7 +395,10 @@ def save_note_rows(config, payload):
         if revision(config.rhythm_path) != current_revision:
             raise ValueError('谱面已改变，请重新打开预览再编辑')
         if source_changes:
-            if config.is_phi:
+            if config.is_maimai:
+                from rhythm_parser.games.maimai.mai import edit
+                edit(source_path, {key: {'dashed': dashed} for key, (_, dashed) in source_changes.items()})
+            elif config.is_phi:
                 from rhythm_parser.games.phigros.phi import edit
                 for source_id, (_, dashed) in source_changes.items():
                     if not source_id.startswith('phi:'):
@@ -493,10 +508,10 @@ def _edit_note(config, payload, *, candidate=False, saved=None):
     if expected and expected != revision(config.rhythm_path):
         raise ValueError('谱面已改变，请重新打开预览再编辑')
     document = parse_timing_text(payload['timing_text']) if payload.get('timing_text') else read_timing(config.timing_path)
-    if config.is_phi and config.offset != document.offset:
+    if config.game != 'arcaea' and config.offset != document.offset:
         from dataclasses import replace
         config = replace(config, offset=document.offset, offset_position=document.offset_position)
-    timeline = TimingIndex(document.display_timings())
+    timeline = document.timeline(config)
     context = None
     if saved:
         entries, available, context = saved['entries'], saved['available'], saved['context']
@@ -572,7 +587,7 @@ def _apply_changes(config, document, timeline, entries, index, entry, payload, v
                 previous['value'] = '-' + ('!' if previous['value'].endswith('!') else '')
             else:
                 merged_duration = duration(previous['value'])+duration(entry['value'])
-                if config.is_phi:
+                if config.game != 'arcaea':
                     previous['value'] = preserve_markers(value_for_duration(merged_duration), previous['value'])
                 else:
                     previous['value'] = value_for_duration(merged_duration) + ('!' if previous['value'].endswith('!') else '')
@@ -586,9 +601,15 @@ def _apply_changes(config, document, timeline, entries, index, entry, payload, v
 
 def _save_changes(config, document, entries, entry, payload, candidate, lead_update, available):
     from rhythm_parser.files import atomic_write
-    state_path = config.phi_path if config.is_phi else config.aff_path
+    state_path = config.processed_path
     result = {}
-    if config.is_phi and ('selected' in payload or candidate):
+    if config.is_maimai:
+        from rhythm_parser.games.maimai.mai import edit
+        change = {'hidden': not payload.get('selected', True)}
+        if 'solid' in payload:
+            change['dashed'] = not payload['solid']
+        edit(state_path, {entry['source_id']: change})
+    elif config.is_phi and ('selected' in payload or candidate):
         from rhythm_parser.games.phigros.phi import edit
         coordinate = entry['source_id'].removeprefix('phi:')
         edit(state_path, coordinate, visible=payload.get('selected', True) if candidate else payload.get('selected'),

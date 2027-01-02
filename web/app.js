@@ -101,15 +101,23 @@ function persistSelection(payload,snapshot){
 let stepCompletion={key:'',steps:{},files:{}};
 let stepRequest=0,stepChecked=0,stepTimer=0;
 function stepSelectionKey(){return JSON.stringify({...current(),source:$('source').value});}
+function maimaiHint(){
+  if($('source').value!=='maimai'||stepCompletion.key!==stepSelectionKey())return '';
+  if(stepCompletion.steps.prepare==='missing')return '先点击「处理谱面」读取当前难度，再点击「分析节奏」。';
+  if(stepCompletion.steps.analyze==='missing')return '已读取谱面，点击「分析节奏」后即可播放和编辑。';
+  return '';
+}
 async function refreshStepCompletion(){
   if(!$('folder').value)return;
   const request=++stepRequest;stepChecked=Date.now();
   const snapshot=selectionSnapshot(),key=stepSelectionKey(),params=new URLSearchParams({...current(),source:$('source').value,detail:'1'});
   const status=await api('/api/completed-steps?'+params);
   if(!selectionCurrent(snapshot)||request!==stepRequest)return;
+  const waiting=maimaiHint();
   stepCompletion={key,...status};updateActions();
+  if(waiting&&!maimaiHint()&&!activePreview)schedulePreview();
 }
-const ringLabels={show_multi:'展示多押',show_flick:'展示红键'};
+const ringLabels={show_multi:'展示多押',show_flick:'展示红键',show_break:'绝赞',show_ex:'EX / 触摸',show_sweep:'扫键'};
 function setRingButton(key,value){
   const button=$(key);
   button.setAttribute('aria-pressed',String(!!value));
@@ -117,7 +125,11 @@ function setRingButton(key,value){
 }
 function ringMask(){
   return ($('show_multi').ariaPressed==='true'?1:0) |
-    ($('source').value==='phi'&&$('show_flick').ariaPressed==='true'?2:0);
+    ($('source').value==='phi'&&$('show_flick').ariaPressed==='true'?2:0) |
+    ($('source').value==='maimai'?(
+      ($('show_break').ariaPressed==='true'?4:0) |
+      ($('show_ex').ariaPressed==='true'?8:0) |
+      ($('show_sweep').ariaPressed==='true'?16:0)):0);
 }
 for(const key of Object.keys(ringLabels)){
   const button=$(key);
@@ -134,7 +146,9 @@ for(const key of Object.keys(ringLabels)){
 }
 function outputsChanged(){
   clearTimeout(stepTimer);
-  stepTimer=setTimeout(()=>refreshStepCompletion().catch(()=>{}),150);
+  stepTimer=setTimeout(()=>{
+    if(state.loadedFolder===$('folder').value)refreshStepCompletion().catch(()=>{});
+  },150);
 }
 for(const type of ['keydown','keyup'])window.addEventListener(type,event=>{
   const space=event.code==='Space'||event.key===' ';
@@ -249,11 +263,11 @@ function library(reset=false){
     const button=document.createElement(archived?'div':'button'),badge=document.createElement('span'),name=document.createElement('span');
     button.className='library-item';
     const games=new Set(Object.values(item.sources));
-    const phi=games.size===1&&games.has('phi');
-    badge.textContent=games.size>1?'A/P':phi?'P':'A';badge.className=phi?'game phi':'game';
+    const phi=games.size===1&&games.has('phi'),mai=games.has('maimai');
+    badge.textContent=games.size>1?'A/P':mai?'舞':phi?'P':'A';badge.className=mai?'game maimai':phi?'game phi':'game';
     name.textContent=item.folder;button.title=item.folder;
     button.append(badge,name);
-    button.setAttribute('aria-label',(games.size>1?'Arcaea and Phigros':phi?'Phigros':'Arcaea')+' '+item.folder);
+    button.setAttribute('aria-label',(games.size>1?'Arcaea and Phigros':mai?'舞萌':phi?'Phigros':'Arcaea')+' '+item.folder);
     const row=document.createElement('div');row.className='library-row';
     row.append(button);
     if(archived){
@@ -369,7 +383,7 @@ function initialSelection(charts,tab,config){
     if(!item)continue;
     const chart=Number(saved.chart);
     if(!item.charts.includes(chart))return {folder:item.folder,chart:item.default_chart};
-    const source=saved!==config&&['arcaea','phi'].includes(saved.source)?saved.source:undefined;
+    const source=saved!==config&&['arcaea','phi','maimai'].includes(saved.source)?saved.source:undefined;
     return {folder:item.folder,chart,source};
   }
   return {folder:charts[0]?.folder,chart:charts[0]?.default_chart};
@@ -387,9 +401,9 @@ async function selectChart(resetChart=false,persist=true,refreshFolder=resetChar
   }
   const item=state.charts.find(item=>item.folder===$('folder').value);if(!item)return;
   const previous=restoredChart??Number($('chart').value);$('chart').replaceChildren();
-  for(const number of item.charts){const option=document.createElement('option');option.value=number;option.textContent=number;$('chart').append(option);}
+  for(const number of item.charts){const option=document.createElement('option');option.value=number;option.textContent=item.labels?.[number]||number;$('chart').append(option);}
   $('chart').value=resetChart?(item.default_chart??Math.max(...item.charts)):(item.charts.includes(previous)?previous:item.charts[0]);
-  $('source').value=initialSource||item.sources[$('chart').value]||'arcaea';
+  $('source').value=item.labels?'maimai':(initialSource==='maimai'?null:initialSource)||item.sources[$('chart').value]||'arcaea';
   updateActions();
   const snapshot=selectionSnapshot(),params=new URLSearchParams(snapshot);
   const song=await api('/api/song-config?'+params);if(!selectionCurrent(snapshot))return;
@@ -414,13 +428,15 @@ async function selectChart(resetChart=false,persist=true,refreshFolder=resetChar
   library();updateActions();await Promise.all([poll(snapshot,false),refreshStepCompletion()]);if(!selectionCurrent(snapshot))return;await loadTiming(snapshot);if(!selectionCurrent(snapshot))return;await artifacts(snapshot);if(selectionCurrent(snapshot))schedulePreview();
 }
 function updateActions(){
-  const phi=$('source').value==='phi';
+  const phi=$('source').value==='phi',mai=$('source').value==='maimai';
+  $('setup').classList.toggle('maimai',mai);
+  $('game-badge').classList.toggle('maimai',mai);
   const hasSelection=Boolean($('folder').value&&$('chart').value);
-  $('game-badge').textContent=(phi?'Phigros':'Arcaea')+'  ·  '+$('chart').value;
+  $('game-badge').textContent=mai?'舞萌 · '+($('chart').selectedOptions[0]?.textContent||''):(phi?'Phigros':'Arcaea')+'  ·  '+$('chart').value;
   $('game-badge').classList.toggle('phi',phi);
-  $('base-bpm-setting').hidden=phi;
+  $('base-bpm-setting').hidden=phi||mai;
   $('phi-fallback-setting').hidden=!phi;
-  $('arc-fragment-setting').hidden=phi;
+  $('arc-fragment-setting').hidden=phi||mai;
   $('base-bpm').disabled=state.running||!hasSelection;
   $('arc-fragment').disabled=state.running||!hasSelection;
   $('phi-fallback').disabled=state.running||!hasSelection;
@@ -430,8 +446,9 @@ function updateActions(){
     if(!button.hidden)button.querySelector('.step-number').textContent=String(++stepNumber).padStart(2,'0');
   }
   $('steps').style.setProperty('--step-count',5);
-  $('steps').querySelector('[data-stage="prepare"] small').textContent=phi?'提取音符与 BPM 分组':'AFF 预处理';
-  $('steps').querySelector('[data-stage="video"] small').textContent=phi?'打击音与节奏视频':'音频、节奏与俯视';
+  $('steps').querySelector('[data-stage="compose"] small').textContent=mai?'导入预览视频并对轴':'逐帧对轴与合成';
+  $('steps').querySelector('[data-stage="prepare"] small').textContent=mai?'读取 Simai 与 BPM':phi?'提取音符与 BPM 分组':'AFF 预处理';
+  $('steps').querySelector('[data-stage="video"] small').textContent=phi||mai?'打击音与节奏视频':'音频、节奏与俯视';
   $('cancel').disabled=!state.running;
   if(state.running&&$('task-dock').hidden)renderTaskDock();
   $('task-dock').hidden=!state.running;
@@ -451,6 +468,7 @@ function updateActions(){
     label.hidden=!statusMatches||stepCompletion.files[label.dataset.outputName]!=='stale';
   }
   for(const id of ['source','song-title','offset','volume','note-start','measure-start','version','reload','save','timing-text'])$(id).disabled=state.running||!hasSelection;
+  if(mai)$('source').disabled=true;
   for(const id of ['beats','accents','apply-lines'])$(id).disabled=state.running||!state.events.length;
   document.querySelectorAll('#timing-rows input').forEach(input=>input.disabled=state.running);
   if(state.loadedFolder!==$('folder').value||state.loadedChart!==Number($('chart').value)||state.loadedSource!==$('source').value){
@@ -465,10 +483,11 @@ function updateActions(){
   $('topview-layout').classList.toggle('no-topview',!arcaea);
   $('view-options').hidden=!arcaea||!liveActive;
   $('show_multi').hidden=!liveActive;
-  $('show_flick').hidden=arcaea||!liveActive;
+  $('show_flick').hidden=!phi||!liveActive;
+  $('mai-options').hidden=!mai||!liveActive;
   $('topview-content').hidden=!arcaea;
   document.querySelector('.preview-launcher').classList.toggle('with-topview',arcaea&&liveActive);
-  $('preview-description').textContent=state.filePreview?'正在查看输出文件':state.finalMode?'最终画布 1920×1080，60 fps，按首音对齐并裁取共同时间区间。':arcaea?'俯视图读取原始 AFF，与节奏图同步播放。':'按当前 Timing 滚动，点击音符即可编辑。';
+  $('preview-description').textContent=state.filePreview?'正在查看输出文件':state.finalMode?'最终画布 1920×1080，60 fps，按首音对齐并裁取共同时间区间。':arcaea?'俯视图读取原始 AFF，与节奏图同步播放。':maimaiHint()||'按当前 Timing 滚动，点击音符即可编辑。';
   for(const id of ['topview-side','topview-skin','topview-beats'])$(id).disabled=state.running||!hasSelection;
 }
 function topviewOptions(){return {side:$('topview-side').value,skin:$('topview-skin').value,view_beats:$('topview-beats').value};}
@@ -486,8 +505,8 @@ function deleteArtifact(snapshot,file){
     name.startsWith('cover_')?'该封面由所有难度共用。':'';
   confirmFileAction('删除输出文件？','将永久删除「'+snapshot.folder+'」中的「'+name+'」。'+warning+'此操作无法撤销。','永久删除',()=>safe(async()=>{
     if(!selectionCurrent(snapshot))return;
-    const processedPhi=name===`${snapshot.chart}p.phi`;
-    if(name.startsWith('rhythm_')||processedPhi||state.filePreview||state.finalMode){
+    const processed=name===snapshot.chart+'p.phi'||name===snapshot.chart+'p.mai';
+    if(name.startsWith('rhythm_')||processed||state.filePreview||state.finalMode){
       clearTimeout(previewTimer);
       await closePreview();
       if(!selectionCurrent(snapshot))return;
@@ -500,7 +519,7 @@ function deleteArtifact(snapshot,file){
     if(!selectionCurrent(snapshot))return;
     await artifacts(snapshot);
     if(selectionCurrent(snapshot))await refreshStepCompletion();
-    toast(processedPhi?'处理谱已删除，请重新运行预处理。':'已删除「'+name+'」');
+    toast(processed?'处理谱已删除，请重新运行预处理。':'已删除「'+name+'」');
   }));
 }
 async function artifacts(snapshot=selectionSnapshot()){
@@ -621,7 +640,7 @@ async function init(){
     clearTimeout(pollTimer);
     if(polling)return;
     polling=true;
-    try{await poll();}catch(error){$('connection').textContent='本地服务已断开';$('connection').title=error.message;}
+    try{if(state.loadedFolder===$('folder').value)await poll();}catch(error){$('connection').textContent='本地服务已断开';$('connection').title=error.message;}
     finally{
       polling=false;
       if(Date.now()-stepChecked>(document.hidden?60000:15000))outputsChanged();
