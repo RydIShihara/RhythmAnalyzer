@@ -6,7 +6,10 @@ window.ChartImport=(()=>{
   let results=[],busy=false,onImported;
 
   function update(){
-    const phi=source.value==='phi';
+    const phi=source.value==='phi',mai=source.value==='maimai';
+    $('import-maimai-hint').hidden=!mai;
+    $('import-arc-hint').hidden=mai;
+    file.accept=mai?'.adx,.zip,application/zip':'.arc,.zip,application/zip';
     $('import-arc').hidden=phi;$('import-phi').hidden=!phi;
     submit.textContent=phi?'下载并导入':'导入压缩包';
     submit.disabled=busy||(phi?!results[song.selectedIndex]||!difficulty.value:!file.files.length);
@@ -24,7 +27,7 @@ window.ChartImport=(()=>{
 
   async function upload(archive){
     const send=async()=>{
-      const response=await fetch('/api/import/arc',{method:'POST',headers:{
+      const response=await fetch('/api/import/'+source.value,{method:'POST',headers:{
         'Content-Type':'application/octet-stream','X-Workbench-Token':WorkbenchUI.token
       },body:archive});
       return {ok:response.ok,data:await response.json()};
@@ -37,7 +40,7 @@ window.ChartImport=(()=>{
     return result.data;
   }
 
-  source.onchange=()=>{report('');update();};
+  source.onchange=()=>{file.value='';report('');update();};
   file.onchange=()=>{report('');update();};
   song.onchange=updateDifficulty;
   search.onsubmit=async event=>{

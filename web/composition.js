@@ -19,7 +19,7 @@ window.CompositionPlayer=(()=>{
       for(const item of Object.values(videos))item.playbackRate=playbackRate;
     };
     const grid=el('div',null,shell);grid.className='composition-axes';
-    const status=el('p','',tools),hint=el('p','三路均以各自视频中的首音位置对齐。秒、帧从 0 开始；逐帧按钮调整该视频首音位置。对轴保存到曲目 config.txt 的 alignment_'+options.chart+'。',shell);hint.className='hint';
+    const status=el('p','',tools),hint=el('p','各路视频按首音位置对齐。秒、帧从 0 开始；逐帧按钮调整该视频首音位置。对轴保存到曲目 config.txt 的 alignment_'+options.chart+'。',shell);hint.className='hint';
     status.setAttribute('role','status');status.style.flexBasis='100%';
     const labels={rhythm:'滚动节奏条',topview:'俯视预览',preview:'谱面预览'};
     function message(text){status.textContent=text;}
@@ -233,7 +233,7 @@ window.CompositionPlayer=(()=>{
         if(videos.preview){videos.preview.pause();videos.preview.removeAttribute('src');videos.preview.load();videos.preview.remove();delete videos.preview;}
         videoInfo=imported;axes.preview=imported.anchor;updateFields('preview');
         message('上传完成，正在加载视频画面…');await video('preview',imported.url);if(destroyed)return;
-        position=0;recompute();seekVideos();message('已导入 '+selected.name+'，请调整三路首音位置并保存。');
+        position=0;recompute();seekVideos();message('已导入 '+selected.name+'，请调整各路首音位置并保存。');
       }catch(error){if(!destroyed&&previous&&videos.preview===previous&&previousUrl){previous.src=previousUrl;previous.load();}message(error.message);}finally{loading=false;pick.disabled=false;pick.textContent='选择谱面预览';recompute();file.value='';}
     };
     recompute();draw();loading=true;recompute();

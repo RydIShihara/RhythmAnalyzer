@@ -170,8 +170,21 @@ window.RhythmPlayer=(()=>{
     for(const value of data.source==='phi'?[0,2,1,3]:[0,1]){
       ringSelect.add(new Option(ringNames[value],value));
     }
+    let sweepSelect;
+    if(data.source==='maimai'){
+      sweepSelect=element('select',null,element('label','扫键起点',displaySettings));
+      sweepSelect.dataset.action='note-display-sweep';
+      for(const [value,label] of [['auto','自动'],['yes','标记'],['no','取消标记']])sweepSelect.add(new Option(label,value));
+      sweepSelect.onchange=()=>saveDisplay('sweep',sweepSelect.value==='auto'?null:sweepSelect.value==='yes');
+    }
     function updateAutoRing(note){
-      ringSelect.options[0].textContent=note?.selected?`自动（${ringNames[note.ring&data.ring_mask]}）`:'自动';
+      if(sweepSelect){
+        sweepSelect.options[0].textContent=note?.selected?'自动（'+(note.ring&16?'是':'否')+'）':'自动';
+        const value=note?.display_override?.sweep;
+        sweepSelect.value=value==null?'auto':value?'yes':'no';
+        sweepSelect.disabled=busy||!note?.selected;
+      }
+      ringSelect.options[0].textContent=note?.selected?`自动（${ringNames[note.ring&data.ring_mask&3]}）`:'自动';
     }
     const meta=element('div',null,panel);meta.className='note-meta';
     const badge=element('strong','未选择',meta);

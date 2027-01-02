@@ -50,6 +50,10 @@ class TimingDocument:
         """Timing events shared by editor, preview, SVG, and video display axes."""
         return [event.as_tuple() for event in self.display_events()]
 
+    def timeline(self, config):
+        # Simai tempo markers are literal, including slow passages below 20 BPM.
+        return TimingIndex(self.timings() if config.is_maimai else self.display_timings())
+
     def display_events(self):
         events = [event for event in self.events if 20 <= event.bpm <= 1000]
         return events or self.events
@@ -274,9 +278,9 @@ class TimingIndex:
 FIRST_BEAT_GRID = Fraction(1, 48)
 
 
-def first_note_beat_for_start(document, start=None, timeline=None):
-    """Snap automatically derived positions to the 1/48-beat notation grid."""
-    timings = document.display_timings()
+def first_note_beat_for_start(document, start=None, timeline=None, *, exact=False):
+    """Keep Simai tuplets, otherwise snap to the established 1/48-beat grid."""
+    timings = document.timings() if exact else document.display_timings()
     if not timings:
         return Fraction(0)
     time = float(document.start if start is None else start)
@@ -284,6 +288,8 @@ def first_note_beat_for_start(document, start=None, timeline=None):
     derived = Fraction(str(timeline.beat_at_ms(time)))
     if document.measure_start is not None:
         derived -= Fraction(str(timeline.beat_at_ms(document.measure_start)))
+    if exact:
+        return derived.limit_denominator(1000000)
     return round(derived / FIRST_BEAT_GRID) * FIRST_BEAT_GRID
 
 
@@ -298,12 +304,12 @@ def config_first_note_beat(config):
 def chart_first_note_beat(config, document=None, timeline=None):
     """Per-chart downbeat position; timing metadata takes priority."""
     if document is not None and document.measure_start is not None:
-        return first_note_beat_for_start(document, timeline=timeline)
+        return first_note_beat_for_start(document, timeline=timeline, exact=config.is_maimai)
     configured = config_first_note_beat(config)
     if configured is not None:
         return configured
     if document is not None:
-        return first_note_beat_for_start(document, timeline=timeline)
+        return first_note_beat_for_start(document, timeline=timeline, exact=config.is_maimai)
     return Fraction(0)
 
 
@@ -329,7 +335,7 @@ def first_note_beat(config, document, value=None, timeline=None):
     When omitted, the per-chart timing metadata is used.
     """
     if document.measure_start is not None:
-        timeline = timeline or TimingIndex(document.display_timings())
+        timeline = timeline or document.timeline(config)
         return timeline.beat_at_ms(document.measure_start)
     first = chart_first_note_beat(config, document, timeline) if value is None else Fraction(str(value))
     validate_first_note_position(first, document)
@@ -339,7 +345,7 @@ def first_note_beat(config, document, value=None, timeline=None):
         times = analysis_times(read_phi(config.phi_path, config.offset))
         if times:
             time = times[0]
-    timeline = timeline or TimingIndex(document.display_timings())
+    timeline = timeline or document.timeline(config)
     actual = timeline.beat_at_ms(time)
     return actual - float(first)
 

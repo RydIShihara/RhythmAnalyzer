@@ -61,7 +61,7 @@ def save_timing(root, directory, chart, payload, job):
         except (ValueError, TypeError, KeyError, OSError):
             entries, updates, preserved = None, 0, 0
             timing_notice = 'Timing 已保存，但现有节奏来源无法可靠匹配，未自动改写。可手动重新分析。'
-    value = chart_first_note_beat(load_config(root / 'config.txt'), document)
+    value = chart_first_note_beat(config, document)
     paths = [path]
     if entries is not None and (updates or mapping_record_only):
         paths.extend((rhythm_path, directory / 'config.txt'))

@@ -189,6 +189,8 @@ def grid_note_values(beats, source):
     if beats is None or beats <= 0:
         return ()
     beats = Fraction(str(beats))
+    if source == 'maimai':
+        return ()
     return tuple((grid, convert_dotted(str(Fraction(grid, max(1, round(beats*grid/4))))))
                  for grid in ((48,128) if source == 'phi' else (192,)))
 
@@ -199,6 +201,8 @@ def nearby_note_values(beats, milliseconds, source):
     if beats is None or milliseconds is None or beats <= 0 or milliseconds <= 0:
         return ()
     beats = Fraction(str(beats))
+    if source == 'maimai':
+        return (source_note_value(beats, source),)
     whole = beats/4
     tolerance = whole*Fraction(10)/Fraction(str(milliseconds))
     if source == 'phi':
@@ -260,6 +264,8 @@ def source_note_value(beats, source):
     """Use the actual source analyzer, including its quantization rules."""
     if beats is None or beats <= 0:
         return ''
+    if source == 'maimai':
+        return convert_dotted(str(4 / Fraction(str(beats)).limit_denominator(1000000)))
     if source == 'arcaea':
         from rhythm_parser.games.arcaea.analysis import processed_fraction
         return display_value(processed_fraction(float(beats)/4))

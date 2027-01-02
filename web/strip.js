@@ -213,6 +213,13 @@ window.RhythmStrip=(()=>{
       return [low,end];
     }
     const flickColor='#F9556A',multiColor='#FFE000';
+    function ringFlags(note,mask){
+      const override=note.display_override;
+      let flags=note.ring;
+      if(override?.ring!=null)flags=(flags&~3)|override.ring;
+      if(override?.sweep!=null)flags=override.sweep?flags|16:flags&~16;
+      return flags&mask;
+    }
     function boldRing(ctx,key,glyph,flags){
       // Match the source paths and dash origins in tools/build_note_glyphs.py.
       const [kind,,dashed,variant]=key.split('|');
@@ -220,11 +227,19 @@ window.RhythmStrip=(()=>{
       const scale=kind==='grace'||(diamond&&variant==='grace') ? .75 : 1;
       ctx.translate(glyph.ax,glyph.ay);
       ctx.lineWidth=3*scale*1.5;
-      if(flags===3){
-        const split=ctx.createLinearGradient(0,-1,0,1);
-        split.addColorStop(.5,flickColor);split.addColorStop(.5,multiColor);
+      const colors=[];
+      if(flags&4)colors.push('#FF7827');
+      if(flags&16)colors.push('#46E28D');
+      if(flags&2)colors.push(flickColor);
+      if(flags&1)colors.push(multiColor);
+      if(colors.length>1){
+        const split=ctx.createLinearGradient(0,-34.5*scale,0,34.5*scale);
+        colors.forEach((color,i)=>{
+          split.addColorStop(i/colors.length,color);
+          split.addColorStop((i+1)/colors.length,color);
+        });
         ctx.strokeStyle=split;
-      }else ctx.strokeStyle=['white',multiColor,flickColor][flags];
+      }else ctx.strokeStyle=colors[0]||'white';
       if(dashed==='1')ctx.setLineDash(diamond?[6*scale,6*scale]:reference?[6,6]:[6.024,6.018]);
       ctx.beginPath();
       if(diamond){
@@ -235,6 +250,17 @@ window.RhythmStrip=(()=>{
         ctx.arc(0,0,34.5*scale,start,start+(reference?-2:2)*Math.PI,reference);
       }
       ctx.stroke();
+      if(flags&8){
+        // A second, dashed cyan ring leaves the solid/dashed rhythm notation intact.
+        ctx.scale(.79,.79);
+        ctx.strokeStyle='#79F5FF';ctx.lineWidth=3.4*scale;ctx.setLineDash([7*scale,5*scale]);
+        ctx.beginPath();
+        if(diamond){
+          const r=27.6*Math.SQRT2*scale;
+          ctx.moveTo(0,-r);ctx.lineTo(r,0);ctx.lineTo(0,r);ctx.lineTo(-r,0);ctx.closePath();
+        }else ctx.arc(0,0,34.5*scale,0,Math.PI*2);
+        ctx.stroke();
+      }
     }
     function ringImage(glyphs,key,glyph,flags){
       glyph.rings??=[];
@@ -242,7 +268,7 @@ window.RhythmStrip=(()=>{
       const canvas=document.createElement('canvas');
       canvas.width=glyph.w;canvas.height=glyph.h;
       const ctx=canvas.getContext('2d',{willReadFrequently:true});
-      if(!flags){
+      if(!flags||flags>=4){
         ctx.drawImage(glyph.image,0,0);
         boldRing(ctx,key,glyph,flags);
         return glyph.rings[flags]=canvas;
@@ -281,7 +307,7 @@ window.RhythmStrip=(()=>{
             const glyph=scene.glyphs.get(part.key);
             if(glyph){
               const mask=scene.data.ring_mask;
-              const flags=(note.display_override?.ring??note.ring)&mask;
+              const flags=ringFlags(note,mask);
               const image=part===parts[0]&&mask?ringImage(scene.glyphs,part.key,glyph,flags):glyph.image;
               context.drawImage(image,x+part.dx*6-glyph.ax,part.y*6-glyph.ay);
             }

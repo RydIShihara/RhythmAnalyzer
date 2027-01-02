@@ -587,3 +587,15 @@ body.focused #play{justify-content:flex-start}
   #preview-content .note-panel :is(input,select){font-size:13px}
   .player-editing .hint{flex-basis:100%}
 }
+
+/* maimai */
+.game.maimai,#game-badge.maimai{color:#9a3809;background:#ffe5cc}
+#filters button{padding-inline:5px;white-space:nowrap}
+#mai-options{justify-content:flex-start;gap:7px;margin-top:10px;flex-wrap:wrap}
+#mai-options button{font-size:12px;min-height:30px;padding:4px 10px}
+#mai-options button[aria-pressed=true]::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--marker)}
+#show_break{--marker:#ff7827}
+#show_ex{--marker:#37c1d4}
+#show_sweep{--marker:#29bd73}
+#player-editing-slot .note-display-settings:has([data-action=note-display-sweep]){grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}
+@media(min-width:1201px){.setup.maimai .fields{grid-template-columns:1.45fr 1.2fr 1.45fr 1.1fr .8fr}}

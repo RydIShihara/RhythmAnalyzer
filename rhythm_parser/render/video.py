@@ -1,8 +1,8 @@
 import json
 
-from rhythm_parser.chart.timing import TimingIndex, read_timing
+from rhythm_parser.chart.timing import read_timing
 from rhythm_parser.chart.rhythm import merge_hidden
-from rhythm_parser.render.audio import build_arcaea_audio, build_phi_audio
+from rhythm_parser.render.audio import build_audio
 from rhythm_parser.chart.editing import hydrate, layout
 from rhythm_parser.runtime import should_generate
 from rhythm_parser.render.media import (FPS, WIDTH, PREROLL, RHYTHM_HEIGHT,
@@ -38,12 +38,12 @@ def prepare_video(config):
     # 不在完成时重新读取配置冒充已使用的参数。
     render_version = int(config.version)
     timing_document = read_timing(config.timing_path)
-    timeline = TimingIndex(timing_document.display_timings())
+    timeline = timing_document.timeline(config)
     entries, _ = hydrate(config, timing_document)
     entry_beats = layout(config, timing_document, entries, timeline)
     audio_path = config.note_audio_path
     if should_generate(audio_path, 'audio'):
-        (build_phi_audio if config.is_phi else build_arcaea_audio)(config)
+        build_audio(config)
 
     audio_paths = (audio_path, *(config.chart_dir / f'base.{ext}' for ext in ('ogg', 'mp3', 'wav')))
     audio_duration_seconds = audio_duration(audio_path)
@@ -62,7 +62,7 @@ def prepare_video(config):
     display = display_signature(config)
 
     def record():
-        record_render(config.chart_dir, chart, 'rhythm')
+        record_render(config.chart_dir, chart, 'rhythm', source=config.game)
         write_render_record(config.chart_dir, chart, render_version, render_audio_signature, display)
 
     return canvas.Render(data, total_frames, output, audio_path, record)

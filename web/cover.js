@@ -13,9 +13,9 @@ window.CoverPanel=(()=>{
     function field(text,type,value){const label=el('label',text,fields),input=el('input',null,label);input.type=type;input.value=value;return input;}
     const title=field('曲名','text',data.options.title);title.maxLength=180;
     const sideLabel=el('label','侧',fields),side=el('select',null,sideLabel);
-    for(const [value,text] of [['light','光侧'],['dark','暗侧'],['colorless','消色侧']])side.add(new Option(text,value));side.value=data.options.side;sideLabel.hidden=data.source==='phi';
+    for(const [value,text] of [['light','光侧'],['dark','暗侧'],['colorless','消色侧']])side.add(new Option(text,value));side.value=data.options.side;sideLabel.hidden=data.source!=='arcaea';
     const backgroundLabel=el('label','背景',fields),background=el('select',null,backgroundLabel);
-    backgroundLabel.hidden=data.source==='phi';
+    backgroundLabel.hidden=data.source!=='arcaea';
     function setBackgrounds(names,selected){background.replaceChildren();for(const name of names)background.add(new Option(name==='@local'?'使用当前文件夹背景':name,name));background.value=names.includes(selected)?selected:(names[0]||'');}
     setBackgrounds(data.backgrounds,data.options.background);
     const sourceLabel=el('label','节奏视频',fields),source=el('select',null,sourceLabel);
@@ -25,7 +25,7 @@ window.CoverPanel=(()=>{
     jacket.alt='当前谱面曲绘';
     function showJacket(){jacketLabel.textContent='曲绘 · '+(data.jacket||'未导入');jacket.hidden=!data.jacket_url;if(data.jacket_url)jacket.src=data.jacket_url;}
     showJacket();
-    const bgBox=el('div',null,media);bgBox.hidden=data.source==='phi';el('span','背景',bgBox);const bgImage=el('img',null,bgBox);bgImage.alt='选中的封面背景';
+    const bgBox=el('div',null,media);bgBox.hidden=data.source!=='arcaea';el('span','背景',bgBox);const bgImage=el('img',null,bgBox);bgImage.alt='选中的封面背景';
     function showBackground(refresh=false){bgImage.hidden=!background.value;if(background.value)bgImage.src='/cover-background?'+new URLSearchParams({...selection,name:background.value,...(refresh?{v:Date.now()}:{})});}
     showBackground();
     const wiki=el('details',null);wiki.className='cover-wiki';wiki.hidden=data.source!=='arcaea';
@@ -42,16 +42,19 @@ window.CoverPanel=(()=>{
     const wikiPaste=el('button','从剪贴板导入图片',wiki);
     const wikiStatus=el('p','',wiki);wikiStatus.setAttribute('role','status');
     const difficultyBox=el('fieldset',null);difficultyBox.className='cover-difficulties';
-    el('legend','FTR 可与一个高难度组合；BYD / INS / ETR 互斥',difficultyBox);
+    el('legend',data.source==='arcaea'?'FTR 可与一个高难度组合，BYD / INS / ETR 互斥':'选择封面难度（最多两个）',difficultyBox);
     const difficulties=[];
     for(const [id,number] of Object.entries(data.difficulty_choices)){
       const row=el('div',null,difficultyBox),label=el('label',null,row),check=el('input',null,label);check.type='checkbox';
       label.append(document.createTextNode(id.toUpperCase()+' ('+number+')'));
       const level=el('input',null,row);level.type='text';level.placeholder='等级（可留空）';level.maxLength=5;level.setAttribute('aria-label',id.toUpperCase()+' 等级');
-      const saved=data.options.difficulties.find(item=>item.id===id);check.checked=!!saved;level.value=saved?.level||'';level.disabled=!check.checked;
+      const saved=data.options.difficulties.find(item=>item.id===id);check.checked=!!saved;level.value=saved?.level??data.level_defaults?.[id]??'';level.disabled=!check.checked;
       difficulties.push({id,check,level});
       check.onchange=()=>{
-        if(data.source!=='phi'&&check.checked&&id!=='ftr')for(const other of difficulties)if(other.id!=='ftr'&&other.id!==id){other.check.checked=false;other.level.disabled=true;}
+        if(data.source==='maimai'&&check.checked&&difficulties.filter(d=>d.check.checked).length>2){
+          check.checked=false;toast('封面最多显示两个难度');return;
+        }
+        if(data.source==='arcaea'&&check.checked&&id!=='ftr')for(const other of difficulties)if(other.id!=='ftr'&&other.id!==id){other.check.checked=false;other.level.disabled=true;}
         level.disabled=!check.checked;scheduleSave();
       };
       level.oninput=scheduleSave;
@@ -66,7 +69,7 @@ window.CoverPanel=(()=>{
     const actual=el('p','',clipBox);actual.className='hint';
     const actions=el('div',null);actions.className='button-row';
     const upload=el('button','导入共享背景',actions),file=el('input',null,actions);file.type='file';file.accept='image/png,image/jpeg,image/webp';file.hidden=true;upload.onclick=()=>file.click();
-    upload.hidden=data.source==='phi';
+    upload.hidden=data.source!=='arcaea';
     const saveLabel=el('p','设置自动保存到本曲目 config.txt。');saveLabel.setAttribute('role','status');
     const preview=el('button','预览两套封面',actions),generate=el('button','生成并保存两套封面',actions);generate.className='primary';
     const status=el('p','');status.setAttribute('role','status');
@@ -125,7 +128,7 @@ window.CoverPanel=(()=>{
     source.onchange=()=>{seconds.value=0;frame.value=0;loadVideo();scheduleSave();};
     background.onchange=()=>{showBackground();setBusy(false);scheduleSave();};title.oninput=()=>{updateWikiLink();scheduleSave();};side.onchange=scheduleSave;
     function setBusy(value){busy=value;close.disabled=upload.disabled=value;for(const input of [title,side,background,source,seconds,frame,difficultyBox,choose,wikiKind,wikiPaste,...controls.children])input.disabled=value;
-      preview.disabled=generate.disabled=value||!data.jacket||!data.ready||(data.source!=='phi'&&!background.value);}
+      preview.disabled=generate.disabled=value||!data.jacket||!data.ready||(data.source==='arcaea'&&!background.value);}
     function readImage(file){
       if(file.size>16*1024*1024)throw new Error('图片不能超过 16 MiB');
       return new Promise((resolve,reject)=>{

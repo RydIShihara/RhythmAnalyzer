@@ -31,6 +31,15 @@ def write_axes(directory, chart, values):
 
 
 def source_first_note(root, directory, chart, source):
+    if source == 'maimai':
+        from rhythm_parser.chart.timing import read_timing
+        from rhythm_parser.chart.editing import layout, hydrate
+        from rhythm_parser.config import Config
+        document = read_timing(directory / f'timing_{chart}.txt')
+        config = Config(root, directory.name, chart, source=source, offset=document.offset)
+        timeline = document.timeline(config)
+        entries, _ = hydrate(config, document, persist=False)
+        return float(timeline.ms_at_beat(layout(config, document, entries, timeline)[0]))/1000
     if source == 'phi':
         from rhythm_parser.games.phigros.phi import read_phi
         from rhythm_parser.config import load_config, chart_config
@@ -50,12 +59,11 @@ def frame_position(seconds):
     return list(divmod(max(0, math.floor(seconds*FPS+.5)), FPS))
 
 
-def record_render(directory, chart, kind, options=None):
+def record_render(directory, chart, kind, options=None, *, source='arcaea'):
     from rhythm_parser.config import load_config, chart_config
     directory = Path(directory)
     config = chart_config(load_config(directory.parent.parent / 'config.txt'), folder=directory.name, chart=chart,
-                          source='phi' if (directory/f'{chart}p.phi').exists() else 'arcaea')
-    source = 'phi' if config.is_phi else 'arcaea'
+                          source=source)
     first = source_first_note(config.root, directory, chart, source)
     values = {kind: frame_position(first+PREROLL)}
     if kind == 'topview':
@@ -395,7 +403,7 @@ def render(config):
     output = directory / f'final_{chart}.mp4'
     if not should_generate(output, 'video'):
         return
-    source = 'phi' if config.is_phi else 'arcaea'
+    source = config.game
     prepared = json.loads(os.environ.get('RHYTHM_COMPOSITION_PROBES', 'null'))
     data = metadata(config.root, directory, chart, source, payload.get('topview_options'), snapshots=prepared)
     if prepared is None:

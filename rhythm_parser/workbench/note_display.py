@@ -8,7 +8,7 @@ FIELDS = {'below_size': {4.8, 5.4, 5.7}, 'below_indent': {-1, 0, 1, 2}}
 
 
 def _path(config):
-    source = 'phi' if config.is_phi else 'arcaea'
+    source = config.game
     return config.chart_dir / f'.note-display-{source}-{config.chart}.json'
 
 
@@ -100,6 +100,8 @@ def save(config, items):
             if name == 'tuplet':
                 valid = value is None or (isinstance(value, int) and not isinstance(value, bool)
                                           and (value == 0 or 2 <= value <= 64))
+            elif name == 'sweep' and config.is_maimai:
+                valid = value is None or isinstance(value, bool)
             elif name == 'ring':
                 valid = value is None or (type(value) is int and 0 <= value <= (3 if config.is_phi else 1))
             elif name in FIELDS:
